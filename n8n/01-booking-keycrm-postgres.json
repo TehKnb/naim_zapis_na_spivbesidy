@@ -76,6 +76,18 @@
               "name": "TIMEZONE",
               "value": "Europe/Kyiv",
               "type": "string"
+            },
+            {
+              "id": "d1c0a9e2-5b7f-4c1e-9a33-0f6b2e8d4a10",
+              "name": "DISCORD_WEBHOOK_URL",
+              "value": "https://discord.com/api/webhooks/ВСТАВТЕ_ID/ВСТАВТЕ_TOKEN",
+              "type": "string"
+            },
+            {
+              "id": "e7f2b3c4-6a8d-4f0e-8b21-1c9d3e7f5b20",
+              "name": "ADMIN_PANEL_URL",
+              "value": "https://naimzapisnaspivbesidy-production.up.railway.app",
+              "type": "string"
             }
           ]
         },
@@ -273,17 +285,6 @@
       "position": [
         -1104,
         640
-      ]
-    },
-    {
-      "parameters": {},
-      "id": "5e426318-e917-49c5-9757-6761781fcdc9",
-      "name": "Пропущено: вже оброблено",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        -880,
-        1136
       ]
     },
     {
@@ -639,17 +640,6 @@
       ]
     },
     {
-      "parameters": {},
-      "id": "2f8dcec3-cddf-41ae-8933-6a7b91a1dd59",
-      "name": "Стоп: запис видалено іншим запуском",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        1968,
-        1040
-      ]
-    },
-    {
       "parameters": {
         "operation": "executeQuery",
         "query": "DELETE FROM interview_participants\nWHERE id = $1\nRETURNING id",
@@ -673,17 +663,6 @@
           "name": "Postgres (Interview DB)"
         }
       }
-    },
-    {
-      "parameters": {},
-      "id": "821547e7-08cc-4fe2-a7eb-d106beba8a8e",
-      "name": "Стоп: дубль webhook прибрано",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        2192,
-        864
-      ]
     },
     {
       "parameters": {
@@ -1146,17 +1125,6 @@
       ]
     },
     {
-      "parameters": {},
-      "id": "fa85703d-2dcd-4088-a413-ad6de9cd34b6",
-      "name": "Канал сповіщень (підключіть Telegram/Slack/Email)",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        208,
-        1120
-      ]
-    },
-    {
       "parameters": {
         "content": "## KeyCRM → PostgreSQL: бронювання групової співбесіди\nТаблиці: **interview_sessions** і **interview_participants** (PostgreSQL на Railway, credential Postgres у вузлах «БД: …»). Ті самі дані показує адмінпанель.\n1. **Webhook** KeyCRM (перехід у «Відібрано» у будь-якій воронці найму 1 етапу — налаштовано на боці KeyCRM) → відповідь 200 одразу.\n2. **Перевірка полів**: `id`, `contact_name`, `contact_phone`, `pipeline` не порожні. Дані — як прийшли, без перетворень.\n3. **Перевірка дублів** в interview_participants за `keycrm_id`. Лід лише зі скасованими записами або бронями на сеанси, що вже минули, бронюється заново.\n4. Найближча сесія **цієї воронки** (`pipeline_name` = поле `pipeline` з webhook), `status=Open`, у майбутньому → вільні місця = max_participants − активні (не Cancelled) учасники → запис `Reserved / Pending`.\n5. Пауза → прибрати дубль → **черга за id** (перші N з ліміту отримують місце, решта знімає бронь і пробує наступну сесію).\n6. **PUT картки** KeyCRM: лише поле `LD_1027` (статус не змінюється) → `keycrm_sync=Synced`. Помилка → `Failed` + текст у `sync_error`.\n\nЗапис `Reserved` — це **бронь**: кандидат ще не підтвердив час. Результат дзвінка голосовий агент надсилає на webhook адмінпанелі `/api/webhooks/voice-agent`: так → `Confirmed`; ні → `Cancelled`, поле очищається, звільнене місце отримують ліди з пізнішою бронню (ще у «Відібрано»).\n\nНемає сесій → лише сповіщення, база і KeyCRM не змінюються.\n**Повтор оновлення KeyCRM**: виведіть картку зі статусу «Відібрано» і поверніть назад — workflow знайде наявне бронювання і лише оновить картку.\n",
         "height": 520,
@@ -1171,6 +1139,102 @@
         -2496,
         -192
       ]
+    },
+    {
+      "id": "896c4c21-fde6-4201-b12d-84fe5340df2d",
+      "name": "Discord: пропущено (вже оброблено)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -880,
+        1136
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  'ℹ️ **Бронювання: лід пропущено, бо вже оброблений**',\n  '**Причина:** ' + ($json.reason || '—'),\n  '**Пояснення:** у ліда вже є активна бронь, тому нову не створено. База і KeyCRM не змінювалися.',\n  '**Лід:** ' + ($json.name || '—') + ' · ' + ($json.phone || '—'),\n  '**Воронка:** ' + ($json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—') + ($json.participantId ? ' · запис учасника #' + $json.participantId : ''),\n  $json.sessionId ? '**Сеанс:** <' + $('Конфіг').first().json.ADMIN_PANEL_URL + '/sessions/' + encodeURIComponent($json.sessionId) + '>' : '',\n  '**Виконання n8n:** ' + $execution.id\n].filter(s => s).join('\\n').slice(0, 1990) }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "notes": "Повідомлення в Discord: лід уже має активну бронь",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "335cf523-edb8-4ea3-88c8-71c437b51dab",
+      "name": "Discord: алерт бронювання",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        208,
+        1120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  ({ missing_fields: '⚠️ **Бронювання: не заповнені поля webhook**', manual_review: '⚠️ **Бронювання: потрібна ручна перевірка**', no_sessions: '⚠️ **Бронювання: немає вільних сесій**' })[$json.alertType] || '⚠️ **Бронювання: сповіщення**',\n  '**Причина:** ' + (String($json.alertText || '').replace(/^Картка [^:]*: /, '') || '—'),\n  '**Що робити:** ' + (({ missing_fields: 'бронювання не створено. Заповніть у картці контакт (ім’я, телефон) і воронку, потім поверніть картку у «Відібрано».', manual_review: 'бронювання не створено. Перевірте записи цього ліда в адмінпанелі.', no_sessions: 'бронювання не створено, KeyCRM не змінено. Створіть сеанс для цієї воронки в адмінпанелі й поверніть картку у «Відібрано».' })[$json.alertType] || 'перевірте лід вручну.'),\n  '**Лід:** ' + ($('Перевірка полів webhook').first().json.name || '—') + ' · ' + ($('Перевірка полів webhook').first().json.phone || '—'),\n  '**Воронка:** ' + ($('Перевірка полів webhook').first().json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—'),\n  '**Виконання n8n:** ' + $execution.id\n].join('\\n').slice(0, 1990) }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "notes": "Не заповнені поля / ручна перевірка / немає вільних сесій",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "28f9c6f6-0130-4f35-90b1-ab2c4530d8c3",
+      "name": "Discord: запис видалено іншим запуском",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1968,
+        1040
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  'ℹ️ **Бронювання: зупинено, бо запис видалено іншим запуском**',\n  '**Причина:** ' + ($json.reason || '—'),\n  '**Пояснення:** для цієї картки одночасно прийшло кілька webhook. Інший запуск прибрав цей запис і доводить бронювання до кінця, дій не потрібно.',\n  '**Лід:** ' + ($json.name || '—') + ' · ' + ($json.phone || '—'),\n  '**Воронка:** ' + ($json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—') + ($json.participantId ? ' · запис учасника #' + $json.participantId : ''),\n  $json.sessionId ? '**Сеанс:** <' + $('Конфіг').first().json.ADMIN_PANEL_URL + '/sessions/' + encodeURIComponent($json.sessionId) + '>' : '',\n  '**Виконання n8n:** ' + $execution.id\n].filter(s => s).join('\\n').slice(0, 1990) }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "notes": "Паралельний запуск прибрав цей запис",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "b4dfd82a-c08b-4512-8e2d-a9541f903acc",
+      "name": "Discord: дубль webhook прибрано",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2192,
+        864
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  'ℹ️ **Бронювання: дубль webhook прибрано**',\n  '**Причина:** ' + ($('Дедуплікація').first().json.reason || '—'),\n  '**Пояснення:** KeyCRM надіслав webhook повторно. Зайвий запис #' + $('Дедуплікація').first().json.participantId + ' видалено, бронь лишається за основним записом. Дій не потрібно.',\n  '**Лід:** ' + ($('Дедуплікація').first().json.name || '—') + ' · ' + ($('Дедуплікація').first().json.phone || '—'),\n  '**Воронка:** ' + ($('Дедуплікація').first().json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($('Дедуплікація').first().json.cardId || '—'),\n  $('Дедуплікація').first().json.sessionId ? '**Сеанс:** <' + $('Конфіг').first().json.ADMIN_PANEL_URL + '/sessions/' + encodeURIComponent($('Дедуплікація').first().json.sessionId) + '>' : '',\n  '**Виконання n8n:** ' + $execution.id\n].filter(s => s).join('\\n').slice(0, 1990) }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "notes": "Зайвий запис видалено, бронь лишається за основним",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
     }
   ],
   "connections": {
@@ -1272,7 +1336,7 @@
         ],
         [
           {
-            "node": "Пропущено: вже оброблено",
+            "node": "Discord: пропущено (вже оброблено)",
             "type": "main",
             "index": 0
           }
@@ -1454,18 +1518,7 @@
         ],
         [
           {
-            "node": "Стоп: запис видалено іншим запуском",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: видалити дубль": {
-      "main": [
-        [
-          {
-            "node": "Стоп: дубль webhook прибрано",
+            "node": "Discord: запис видалено іншим запуском",
             "type": "main",
             "index": 0
           }
@@ -1638,7 +1691,7 @@
       "main": [
         [
           {
-            "node": "Канал сповіщень (підключіть Telegram/Slack/Email)",
+            "node": "Discord: алерт бронювання",
             "type": "main",
             "index": 0
           }
@@ -1649,7 +1702,7 @@
       "main": [
         [
           {
-            "node": "Канал сповіщень (підключіть Telegram/Slack/Email)",
+            "node": "Discord: алерт бронювання",
             "type": "main",
             "index": 0
           }
@@ -1660,7 +1713,18 @@
       "main": [
         [
           {
-            "node": "Канал сповіщень (підключіть Telegram/Slack/Email)",
+            "node": "Discord: алерт бронювання",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "БД: видалити дубль": {
+      "main": [
+        [
+          {
+            "node": "Discord: дубль webhook прибрано",
             "type": "main",
             "index": 0
           }
