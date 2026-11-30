@@ -4,13 +4,14 @@
  */
 import { DateTime } from 'luxon';
 import { ApiFailure } from './api-failure';
-import { CANDIDATE_STATUS_ID, CANDIDATES_MAX_PAGES, INTERVIEW_FIELD_TYPE, INTERVIEW_FIELD_UUID, KEYCRM_API, KEYCRM_TIMEOUT_MS } from './config';
+import { CANDIDATE_STATUS_ID, CANDIDATES_MAX_PAGES, INTERVIEW_FIELD_TYPE, INTERVIEW_FIELD_UUID, KEYCRM_API, KEYCRM_APPLY_CHECKS, KEYCRM_APPLY_DELAY_MS, KEYCRM_TIMEOUT_MS } from './config';
 import { TZ } from './time';
 
 export interface KeycrmCard {
   id: number | string;
   title?: string | null;
   status_id?: number | string | null;
+  communicate_at?: string | null;
   status?: { pipeline_id?: number | string | null } | null;
   contact?: { full_name?: string | null; phone?: string | null; client?: { phone?: string | null } | null } | null;
   custom_fields?: { uuid?: string; value?: unknown }[] | null;
@@ -113,19 +114,51 @@ export async function writeInterviewTime(cardId: string, startIso: string): Prom
 }
 
 /**
+ * KeyCRM приймає PUT картки з кодом 202 і застосовує зміни із затримкою (зазвичай 2–4 с).
+ * Тому результат перевіряємо, перечитуючи картку кілька разів з паузою.
+ */
+async function waitForCard(cardId: string, done: (card: KeycrmCard) => boolean): Promise<boolean> {
+  for (let i = 0; i < KEYCRM_APPLY_CHECKS; i++) {
+    await sleep(KEYCRM_APPLY_DELAY_MS);
+    const card = await fetchCard(cardId);
+    if (!card) throw new KeycrmError('Картку KeyCRM не знайдено', 404);
+    if (done(card)) return true;
+  }
+  return false;
+}
+
+/**
  * Очищає поле співбесіди. Документація KeyCRM не описує очищення, тому після запису картку перечитуємо:
  * спершу value: null, якщо поле лишилось — порожній рядок; якщо й тоді заповнене — помилка.
  */
 export async function clearInterviewTime(cardId: string): Promise<void> {
   const path = `/pipelines/cards/${encodeURIComponent(cardId)}`;
+  const empty = (card: KeycrmCard) => {
+    const left = cardField(card, INTERVIEW_FIELD_UUID);
+    return left === null || left === undefined || String(left).trim() === '';
+  };
   for (const value of [null, '']) {
     await keycrm('PUT', path, { custom_fields: [{ uuid: INTERVIEW_FIELD_UUID, value }] });
-    const card = await fetchCard(cardId);
-    if (!card) throw new KeycrmError('Картку KeyCRM не знайдено', 404);
-    const left = cardField(card, INTERVIEW_FIELD_UUID);
-    if (left === null || left === undefined || String(left).trim() === '') return;
+    if (await waitForCard(cardId, empty)) return;
   }
   throw new KeycrmError('KeyCRM не очистив поле співбесіди');
+}
+
+/**
+ * Записує час співбесіди у стандартне поле картки «Час наступного контакту» (communicate_at).
+ * KeyCRM приймає його лише у форматі «YYYY-MM-DD HH:mm:ss» в UTC (ISO з «T…Z» мовчки ігнорує).
+ */
+export async function writeNextContact(cardId: string, startIso: string): Promise<string> {
+  const start = DateTime.fromISO(startIso, { zone: 'utc' });
+  if (!start.isValid) throw new KeycrmError('Некоректний час співбесіди: ' + startIso);
+  const value = start.toUTC().toFormat('yyyy-LL-dd HH:mm:ss');
+  await keycrm('PUT', `/pipelines/cards/${encodeURIComponent(cardId)}`, { communicate_at: value });
+  const applied = await waitForCard(cardId, (card) => {
+    const now = interviewIso(card.communicate_at);
+    return !!now && DateTime.fromISO(now).toMillis() === start.startOf('second').toMillis();
+  });
+  if (!applied) throw new KeycrmError('KeyCRM прийняв запит, але «Час наступного контакту» не змінився');
+  return value;
 }
 
 /** Значення поля співбесіди — той самий формат, що й у workflow бронювання. */

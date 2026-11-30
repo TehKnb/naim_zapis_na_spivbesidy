@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
 import { ApiFailure } from '@/lib/api-failure';
-import { handleAgentResponse, logAgentEvent, rebalancePipeline } from '@/lib/agent-service';
+import { handleAgentResponse, logAgentEvent, rebalancePipeline, writeNextContactForCard } from '@/lib/agent-service';
 import { errorResponse } from '@/lib/server-route';
 
 export const dynamic = 'force-dynamic';
@@ -67,8 +67,22 @@ export async function POST(req: Request) {
       throw new ApiFailure(400, 'VALIDATION_ERROR', Object.values(fields).join('; '), { fields });
     }
 
-    const { result, freedPipelines } = await handleAgentResponse({ cardId, confirmed: confirmed!, statusId, payload: body });
+    const { result, freedPipelines, writeNextContact } = await handleAgentResponse({ cardId, confirmed: confirmed!, statusId, payload: body });
     await logAgentEvent({ cardId, confirmed, statusId, payload: body, result: result.result, details: result });
+
+    // Підтверджено: час співбесіди → «Час наступного контакту» в картці. Після відповіді агенту,
+    // бо KeyCRM застосовує зміну із затримкою і запис перевіряється перечитуванням картки
+    if (writeNextContact) {
+      after(async () => {
+        try {
+          const r = await writeNextContactForCard(cardId);
+          await logAgentEvent({ cardId, confirmed, statusId, payload: {}, result: 'next_contact', details: r });
+        } catch (e) {
+          console.error(`[next_contact] картка ${cardId}:`, e instanceof Error ? e.message : e);
+          await logAgentEvent({ cardId, confirmed, statusId, payload: {}, result: 'next_contact_error', details: { error: e instanceof Error ? e.message : String(e) } });
+        }
+      });
+    }
 
     // Перерозподіл звільнених місць — після відповіді агенту (може тривати кілька секунд через запити до KeyCRM)
     if (freedPipelines.length) {

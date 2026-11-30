@@ -12,6 +12,9 @@ export const INTERVIEW_FIELD_TYPE: 'datetime' | 'date' | 'text' = 'datetime';
 /** Скільки сторінок лідів (по 50) максимум читати з KeyCRM. */
 export const CANDIDATES_MAX_PAGES = 10;
 export const KEYCRM_TIMEOUT_MS = 20_000;
+/** KeyCRM застосовує PUT картки із затримкою (відповідь 202): скільки разів і з якою паузою перечитувати картку для перевірки */
+export const KEYCRM_APPLY_CHECKS = 6;
+export const KEYCRM_APPLY_DELAY_MS = Number(process.env.KEYCRM_APPLY_DELAY_MS) > 0 ? Number(process.env.KEYCRM_APPLY_DELAY_MS) : 1500;
 /** Статус «Відібрано»: з нього приходить webhook бронювання. Переносити на ближчу дату можна лише лідів, які ще в ньому (агент їм ще не дзвонив). */
 export const SELECTED_STATUS_ID = 30;
 /** Не переносити лідів у сесію, що починається раніше ніж за стільки хвилин (як MIN_LEAD_MINUTES у workflow бронювання). */

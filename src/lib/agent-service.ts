@@ -3,14 +3,15 @@
  *
  * Бронювання (n8n) створює запис Reserved — це бронь, кандидат час ще не підтвердив.
  * Агент дзвонить і надсилає результат на /api/webhooks/voice-agent:
- *   confirmed = true  → Reserved стає Confirmed (у KeyCRM нічого не змінюємо — статус переводить агент);
+ *   confirmed = true  → Reserved стає Confirmed; у картці KeyCRM час співбесіди записується в «Час наступного контакту»
+ *                       (після відповіді агенту, writeNextContactForCard). Статус картки переводить агент;
  *   confirmed = false → бронь знімається (Cancelled), поле співбесіди в картці очищається,
  *                       а звільнене місце отримують ліди з пізнішою бронню (rebalancePipeline).
  */
 import { ApiFailure } from './api-failure';
 import { REBALANCE_MAX_CARD_CHECKS, REBALANCE_MAX_MOVES, REBALANCE_MIN_LEAD_MINUTES, SELECTED_STATUS_ID } from './config';
 import { query, transaction } from './db';
-import { clearInterviewTime, fetchCard, writeInterviewTime } from './keycrm';
+import { clearInterviewTime, fetchCard, writeInterviewTime, writeNextContact } from './keycrm';
 
 export type AgentResultCode = 'confirmed' | 'already_confirmed' | 'cancelled' | 'already_cancelled' | 'no_booking';
 
@@ -47,7 +48,7 @@ const errText = (e: unknown) => `${new Date().toISOString()} KeyCRM: ${e instanc
 const sessionView = (r: Row) => ({ id: r.session_id, name: r.session_name, start_date: new Date(r.start_date).toISOString() });
 
 /** Обробляє відповідь агента. Повторний запит з тими самими даними безпечний. */
-export async function handleAgentResponse(input: AgentInput): Promise<{ result: AgentResult; freedPipelines: string[] }> {
+export async function handleAgentResponse(input: AgentInput): Promise<{ result: AgentResult; freedPipelines: string[]; writeNextContact?: boolean }> {
   const { cardId, confirmed } = input;
   const decided = await transaction(async (tx) => {
     const rows = (
@@ -99,7 +100,8 @@ export async function handleAgentResponse(input: AgentInput): Promise<{ result: 
   }
   if (decided.code === 'confirmed' || decided.code === 'already_confirmed') {
     const message = decided.code === 'confirmed' ? 'Співбесіду підтверджено.' : 'Співбесіду вже було підтверджено раніше.';
-    return { result: { ...base, result: decided.code, message }, freedPipelines: [] };
+    // Час підтвердженої співбесіди → «Час наступного контакту» в картці (пише route після відповіді агенту)
+    return { result: { ...base, result: decided.code, message }, freedPipelines: [], writeNextContact: true };
   }
 
   // Відмова: очищаємо поле співбесіди в KeyCRM
@@ -125,6 +127,21 @@ export async function handleAgentResponse(input: AgentInput): Promise<{ result: 
     result: { ...base, result: decided.code, message, keycrm, ...(warning ? { warning } : {}) },
     freedPipelines: decided.code === 'cancelled' ? [...new Set(decided.rows.map((r) => r.pipeline_name).filter(Boolean))] : [],
   };
+}
+
+/**
+ * Записує час підтвердженої співбесіди в «Час наступного контакту» картки.
+ * Перед записом перевіряє, що бронь досі підтверджена і на той самий сеанс (за час очікування її могли змінити).
+ */
+export async function writeNextContactForCard(cardId: string): Promise<{ written: string } | { skipped: string }> {
+  const [row] = await query<{ start_date: Date }>(
+    `SELECT s.start_date FROM interview_participants p JOIN interview_sessions s USING (session_id)
+      WHERE p.keycrm_id = $1 AND p.registration_status = 'Confirmed' AND s.start_date > now()
+      ORDER BY p.id DESC LIMIT 1`,
+    [cardId],
+  );
+  if (!row) return { skipped: 'Підтвердженої броні вже немає' };
+  return { written: await writeNextContact(cardId, new Date(row.start_date).toISOString()) };
 }
 
 /** Запис у журнал запитів агента. Помилка журналу не ламає обробку. */
