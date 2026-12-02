@@ -80,6 +80,19 @@ export function useAddParticipant(sessionId: string) {
   });
 }
 
+/** Прибрати кандидата зі співбесіди: оновлює сесію, її учасників і список лідів для запису. */
+export function useRemoveParticipant(sessionId: string) {
+  const sync = useSyncSession();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (participantId: number) => api.removeParticipant(sessionId, participantId),
+    onSuccess: ({ session }) => {
+      sync(session);
+      qc.invalidateQueries({ queryKey: ['candidates'] });
+    },
+  });
+}
+
 export function useCloseSession(id: string) {
   const sync = useSyncSession();
   return useMutation({

@@ -38,7 +38,7 @@ export interface Participant {
   keycrmId: string;
   registrationStatus: RegistrationStatus | string;
   keycrmSync: KeycrmSync | string;
-  /** Причина скасування: agent_declined — відмова агенту, rebooked_manually — перезаписано вручну. */
+  /** Причина скасування: agent_declined — відмова агенту, rebooked_manually — перезаписано вручну, removed_manually — прибрано вручну. */
   cancelReason?: string;
   confirmedAt?: string | null;
   createdAt?: string | null;
@@ -105,6 +105,14 @@ export interface AddParticipantResult {
   previousCancelled: number;
   /** Статус створеного запису: Reserved — бронь чекає підтвердження голосовим агентом. */
   registration: 'Confirmed' | 'Reserved';
+  warning?: string;
+}
+
+export interface RemoveParticipantResult {
+  participant: Participant;
+  session: Session;
+  /** Failed — запис скасовано, але поле співбесіди в KeyCRM не очистилось (можна повторити). */
+  keycrmSync: 'Synced' | 'Failed';
   warning?: string;
 }
 

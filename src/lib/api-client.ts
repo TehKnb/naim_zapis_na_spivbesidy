@@ -1,6 +1,6 @@
 'use client';
 
-import type { AddParticipantResult, ApiErrorBody, Candidate, Pipeline, Responsible, Session, SessionDetails, SessionInput } from './types';
+import type { AddParticipantResult, ApiErrorBody, Candidate, Pipeline, RemoveParticipantResult, Responsible, Session, SessionDetails, SessionInput } from './types';
 
 export class ClientApiError extends Error {
   constructor(
@@ -54,5 +54,7 @@ export const api = {
   candidates: (id: string) => request<{ candidates: Candidate[]; truncated: boolean }>(`/api/sessions/${encodeURIComponent(id)}/candidates`),
   addParticipant: (id: string, cardId: string) =>
     request<AddParticipantResult>(`/api/sessions/${encodeURIComponent(id)}/participants`, { method: 'POST', body: JSON.stringify({ cardId }) }),
+  removeParticipant: (id: string, participantId: number) =>
+    request<RemoveParticipantResult>(`/api/sessions/${encodeURIComponent(id)}/participants/${participantId}`, { method: 'DELETE' }),
   close: (id: string) => request<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' }),
 };

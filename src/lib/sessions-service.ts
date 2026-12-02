@@ -7,9 +7,9 @@ import { DateTime } from 'luxon';
 import { ApiFailure } from './api-failure';
 import { INTERVIEW_FIELD_UUID, MANUAL_STATUSES, manualStatus } from './config';
 import { query, transaction, type Tx } from './db';
-import { cardField, cardName, cardPhone, cardPipelineId, fetchCandidateCards, fetchCard, interviewIso, KeycrmError, writeInterviewTime } from './keycrm';
+import { cardField, cardName, cardPhone, cardPipelineId, clearInterviewTime, fetchCandidateCards, fetchCard, interviewIso, KeycrmError, writeInterviewTime } from './keycrm';
 import { TZ } from './time';
-import type { AddParticipantResult, Candidate, Participant, Pipeline, Responsible, Session, SessionResponsible, SessionStatus } from './types';
+import type { AddParticipantResult, Candidate, Participant, Pipeline, RemoveParticipantResult, Responsible, Session, SessionResponsible, SessionStatus } from './types';
 
 // ---------- Рядки таблиць ----------
 
@@ -400,4 +400,70 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     previousCancelled: booked.previousCount,
     registration: status.registration,
   };
+}
+
+/** Активна бронь або підтверджений запис ліда на майбутню співбесіду (якщо є). */
+async function activeFutureStart(cardId: string): Promise<string | null> {
+  const [row] = await query<{ start_date: Date }>(
+    `SELECT s.start_date FROM interview_participants p JOIN interview_sessions s USING (session_id)
+      WHERE p.keycrm_id = $1 AND p.registration_status <> 'Cancelled' AND s.start_date > now()
+      ORDER BY p.id DESC LIMIT 1`,
+    [cardId],
+  );
+  return row ? iso(row.start_date) : null;
+}
+
+/**
+ * Прибирає кандидата (бронь або підтверджений запис) зі співбесіди: запис стає Cancelled (removed_manually),
+ * місце звільняється, поле співбесіди в картці KeyCRM очищається. Статус картки не змінюється.
+ * Перерозподіл тут не запускається: звільнене вручну місце лишається менеджеру.
+ * Якщо KeyCRM не очистився (Failed) — повторний виклик для того самого запису повторює лише очищення.
+ */
+export async function removeParticipant(sessionId: string, participantId: number): Promise<RemoveParticipantResult> {
+  const removed = await transaction(async (tx) => {
+    const s = await lockSession(tx, sessionId);
+    const p = (await tx.query<ParticipantRow>('SELECT * FROM interview_participants WHERE id = $1 FOR UPDATE', [participantId])).rows[0];
+    if (!p) throw new ApiFailure(404, 'PARTICIPANT_NOT_FOUND', 'Запис кандидата не знайдено');
+    if (p.session_id !== sessionId) throw new ApiFailure(409, 'PARTICIPANT_MOVED', 'Кандидата вже перенесено на іншу співбесіду. Оновіть сторінку.');
+    if (p.registration_status === 'Cancelled') {
+      if (p.cancel_reason !== 'removed_manually') throw new ApiFailure(409, 'ALREADY_CANCELLED', 'Запис уже скасовано. Оновіть сторінку.');
+      return { participant: p, session: s, clear: p.keycrm_sync !== 'Synced' };
+    }
+    if (new Date(s.start_date).getTime() <= Date.now()) throw new ApiFailure(409, 'SESSION_PAST', 'Співбесіда вже минула — прибрати кандидата не можна');
+    const participant = (
+      await tx.query<ParticipantRow>(
+        `UPDATE interview_participants
+            SET registration_status = 'Cancelled', cancel_reason = 'removed_manually', keycrm_sync = 'Pending', sync_error = ''
+          WHERE id = $1 RETURNING *`,
+        [participantId],
+      )
+    ).rows[0];
+    // Заповнена співбесіда знову відкрита (закриту вручну не чіпаємо)
+    await tx.query("UPDATE interview_sessions SET status = 'Open' WHERE session_id = $1 AND status = 'Full'", [sessionId]);
+    return { participant, session: s, clear: true };
+  });
+
+  let sync: 'Synced' | 'Failed' = 'Synced';
+  let warning: string | undefined;
+  if (removed.clear) {
+    const cardId = removed.participant.keycrm_id;
+    let error = '';
+    try {
+      // Лід уже записаний на іншу співбесіду → поле в картці належить тому запису, не чіпаємо
+      if (!(await activeFutureStart(cardId))) {
+        await clearInterviewTime(cardId);
+        // Очищення триває кілька секунд: якщо ліда за цей час записали знову — повертаємо його новий час
+        const rebooked = await activeFutureStart(cardId);
+        if (rebooked) await writeInterviewTime(cardId, rebooked);
+      }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      sync = 'Failed';
+      error = `${new Date().toISOString()} KeyCRM: ${reason}`.slice(0, 1600);
+      warning = `Час співбесіди в картці KeyCRM не очищено: ${reason}`.slice(0, 500);
+    }
+    await query('UPDATE interview_participants SET keycrm_sync = $2, sync_error = $3 WHERE id = $1', [participantId, sync, error]);
+  }
+  const { session, participants } = await getSession(sessionId);
+  return { participant: participants.find((p) => p.id === participantId) ?? shapeParticipant(removed.participant), session, keycrmSync: sync, ...(warning ? { warning } : {}) };
 }

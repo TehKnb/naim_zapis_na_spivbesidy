@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, ArrowLeft, CalendarDays, Clock, Funnel, Lock, Pencil, UserRound, Users } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CalendarDays, Clock, Funnel, Lock, Pencil, RefreshCw, UserMinus, UserRound, Users } from 'lucide-react';
 import Link from 'next/link';
 import { use, useEffect, useState } from 'react';
 import { toast } from 'sonner';
@@ -10,7 +10,7 @@ import { ResponsibleAvatar, sessionResponsibles } from '@/components/responsible
 import { PipelineStripe } from '@/components/session-card';
 import { useSessionForm } from '@/components/session-form';
 import { Button, Card, EmptyState, ErrorState, Modal, Pill, ProgressBar, Skeleton, StatusBadge } from '@/components/ui';
-import { useCloseSession, useSession } from '@/hooks/use-sessions';
+import { useCloseSession, useRemoveParticipant, useSession } from '@/hooks/use-sessions';
 import { ClientApiError } from '@/lib/api-client';
 import { fillPercent, LAST_SESSIONS_URL_KEY, pluralCandidates } from '@/lib/session-utils';
 import { formatFull, formatTime, formatWeekday, formatDate } from '@/lib/time';
@@ -24,6 +24,7 @@ const REG: Record<string, { label: string; tone: 'blue' | 'green' | 'gray' }> = 
 const CANCEL_REASON: Record<string, string> = {
   agent_declined: 'відмова агенту',
   rebooked_manually: 'перезаписано вручну',
+  removed_manually: 'прибрано вручну',
 };
 function regView(p: Participant) {
   const r = REG[p.registrationStatus] ?? { label: p.registrationStatus || '—', tone: 'gray' as const };
@@ -105,7 +106,72 @@ function CloseDialog({ session, onClose }: { session: Session; onClose: () => vo
   );
 }
 
-function ParticipantsTable({ participants }: { participants: Participant[] }) {
+/** remove — прибрати бронь чи підтверджений запис; retry — повторити очищення KeyCRM після збою; null — дій немає. */
+function removeAction(session: Session, p: Participant): 'remove' | 'retry' | null {
+  if (p.registrationStatus === 'Cancelled') return p.cancelReason === 'removed_manually' && p.keycrmSync !== 'Synced' ? 'retry' : null;
+  return session.isPast ? null : 'remove';
+}
+
+function RemoveButton({ session, participant, onRemove }: { session: Session; participant: Participant; onRemove: (p: Participant) => void }) {
+  const action = removeAction(session, participant);
+  if (!action) return null;
+  return (
+    <button type="button" onClick={() => onRemove(participant)}
+      aria-label={`${action === 'retry' ? 'Повторити очищення KeyCRM' : 'Прибрати зі співбесіди'}: ${participant.name || participant.keycrmId}`}
+      className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-semibold text-danger-700 transition-colors hover:bg-danger-50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-danger/20">
+      {action === 'retry' ? <><RefreshCw className="h-3.5 w-3.5" /> Повторити KeyCRM</> : <><UserMinus className="h-3.5 w-3.5" /> Прибрати</>}
+    </button>
+  );
+}
+
+function RemoveDialog({ session, participant, onClose }: { session: Session; participant: Participant; onClose: () => void }) {
+  const remove = useRemoveParticipant(session.id);
+  const [err, setErr] = useState<string | null>(null);
+  const retry = participant.registrationStatus === 'Cancelled';
+  const reserved = participant.registrationStatus === 'Reserved';
+  const name = participant.name || `Картка KeyCRM #${participant.keycrmId}`;
+  async function confirm() {
+    if (remove.isPending) return;
+    setErr(null);
+    try {
+      const r = await remove.mutateAsync(participant.id);
+      if (r.keycrmSync === 'Failed') toast.warning(retry ? 'KeyCRM знову не оновлено' : 'Кандидата прибрано, але KeyCRM не оновлено', { description: r.warning, duration: 12000 });
+      else toast.success(retry ? 'Картку KeyCRM оновлено' : 'Кандидата прибрано зі співбесіди', { description: name });
+      onClose();
+    } catch (e) {
+      setErr(e instanceof ClientApiError ? e.message : 'Не вдалося прибрати кандидата.');
+    }
+  }
+  return (
+    <Modal open size="sm" onClose={onClose} closeDisabled={remove.isPending} title={retry ? 'Повторити очищення в KeyCRM?' : 'Прибрати кандидата зі співбесіди?'} description={session.name}
+      footer={<>
+        <Button variant="secondary" onClick={onClose} disabled={remove.isPending}>Скасувати</Button>
+        <Button variant={retry ? 'primary' : 'danger'} onClick={confirm} loading={remove.isPending} data-autofocus>{retry ? 'Повторити' : 'Прибрати'}</Button>
+      </>}>
+      <div className="space-y-3 text-sm text-ink-muted">
+        <div className="rounded-lg border border-line px-3 py-2.5">
+          <p className="font-semibold text-ink">{name}</p>
+          <p className="mt-0.5">{[participant.phone, `KeyCRM #${participant.keycrmId}`].filter(Boolean).join(' · ')}</p>
+        </div>
+        {retry ? (
+          <p>Запис уже скасовано, але час співбесіди в картці KeyCRM тоді не очистився.</p>
+        ) : (
+          <>
+            <p>{reserved ? 'Бронь буде знято' : 'Підтверджений запис буде скасовано'}, місце звільниться, а час співбесіди в картці KeyCRM очиститься. Статус картки не зміниться.</p>
+            <div className="flex gap-2.5 rounded-lg border border-warning/30 bg-warning-50 px-3 py-2.5 text-warning-700" role="alert">
+              <AlertTriangle className="mt-0.5 h-4 w-4 flex-none" />
+              <p>Кандидат не отримає повідомлення про це автоматично — за потреби попередьте його окремо.</p>
+            </div>
+          </>
+        )}
+        {remove.isPending && <p className="text-xs" role="status">Чекаємо, поки KeyCRM застосує зміни. Це може тривати до 20 секунд.</p>}
+        {err && <p className="rounded-lg bg-danger-50 px-3 py-2 text-danger-700" role="alert">{err}</p>}
+      </div>
+    </Modal>
+  );
+}
+
+function ParticipantsTable({ session, participants, onRemove }: { session: Session; participants: Participant[]; onRemove: (p: Participant) => void }) {
   if (participants.length === 0) {
     return <EmptyState icon={<Users className="h-5 w-5" />} title="Ще немає кандидатів" description="Кандидати з'являться тут, щойно автоматизація запише їх на цю співбесіду, або додайте ліда вручну кнопкою «Додати кандидата»." />;
   }
@@ -120,6 +186,7 @@ function ParticipantsTable({ participants }: { participants: Participant[] }) {
               <th className="px-4 py-2.5 font-medium">KeyCRM ID</th>
               <th className="px-4 py-2.5 font-medium">Статус</th>
               <th className="px-4 py-2.5 font-medium">Синхронізація KeyCRM</th>
+              <th className="px-4 py-2.5"><span className="sr-only">Дії</span></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -133,6 +200,7 @@ function ParticipantsTable({ participants }: { participants: Participant[] }) {
                   <td className="px-4 py-3 tabular-nums">{p.keycrmId || '—'}</td>
                   <td className="px-4 py-3"><Pill tone={r.tone}>{r.label}</Pill></td>
                   <td className="px-4 py-3"><Pill tone={s.tone}>{s.label}</Pill></td>
+                  <td className="px-3 py-1.5 text-right"><RemoveButton session={session} participant={p} onRemove={onRemove} /></td>
                 </tr>
               );
             })}
@@ -151,7 +219,7 @@ function ParticipantsTable({ participants }: { participants: Participant[] }) {
                   <p className="mt-0.5 text-sm tabular-nums text-ink-muted">{p.phone || '—'}</p>
                   <p className="mt-0.5 text-xs text-ink-muted">KeyCRM ID: <span className="tabular-nums">{p.keycrmId || '—'}</span></p>
                 </div>
-                <div className="flex flex-col items-end gap-1"><Pill tone={r.tone}>{r.label}</Pill><Pill tone={s.tone}>{s.label}</Pill></div>
+                <div className="flex flex-col items-end gap-1"><Pill tone={r.tone}>{r.label}</Pill><Pill tone={s.tone}>{s.label}</Pill><RemoveButton session={session} participant={p} onRemove={onRemove} /></div>
               </div>
             </li>
           );
@@ -166,6 +234,7 @@ export default function SessionDetailsPage({ params }: { params: Promise<{ id: s
   const { data, isLoading, error, refetch } = useSession(id);
   const { openEdit } = useSessionForm();
   const [closing, setClosing] = useState(false);
+  const [removing, setRemoving] = useState<Participant | null>(null);
   const notFound = error instanceof ClientApiError && error.status === 404;
   // «Назад» веде до «Усіх співбесід» у тому стані (календар, місяць, фільтри), з якого відкрили співбесіду
   const [backHref, setBackHref] = useState('/sessions');
@@ -237,10 +306,11 @@ export default function SessionDetailsPage({ params }: { params: Promise<{ id: s
               <AddCandidate session={data.session} />
             </div>
             <div className="overflow-hidden rounded-b-card">
-              <ParticipantsTable participants={data.participants} />
+              <ParticipantsTable session={data.session} participants={data.participants} onRemove={setRemoving} />
             </div>
           </Card>
 
+          {removing && <RemoveDialog session={data.session} participant={removing} onClose={() => setRemoving(null)} />}
           {closing && <CloseDialog session={data.session} onClose={() => setClosing(false)} />}
         </>
       )}
