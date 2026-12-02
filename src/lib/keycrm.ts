@@ -4,7 +4,7 @@
  */
 import { DateTime } from 'luxon';
 import { ApiFailure } from './api-failure';
-import { CANDIDATE_STATUS_ID, CANDIDATES_MAX_PAGES, INTERVIEW_FIELD_TYPE, INTERVIEW_FIELD_UUID, KEYCRM_API, KEYCRM_APPLY_CHECKS, KEYCRM_APPLY_DELAY_MS, KEYCRM_TIMEOUT_MS } from './config';
+import { CANDIDATES_MAX_PAGES, INTERVIEW_FIELD_TYPE, INTERVIEW_FIELD_UUID, KEYCRM_API, KEYCRM_APPLY_CHECKS, KEYCRM_APPLY_DELAY_MS, KEYCRM_TIMEOUT_MS, MANUAL_STATUSES } from './config';
 import { TZ } from './time';
 
 export interface KeycrmCard {
@@ -72,11 +72,11 @@ async function keycrm<T>(method: 'GET' | 'PUT', path: string, body?: unknown): P
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Ліди у статусі «Запросили на 1 тур» (до CANDIDATES_MAX_PAGES сторінок по 50). */
-export async function fetchCandidateCards(): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
+/** Ліди в одному статусі (до CANDIDATES_MAX_PAGES сторінок по 50). */
+async function fetchStatusCards(statusId: number): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
   const page = (n: number) =>
     keycrm<CardsPage>('GET', `/pipelines/cards?${new URLSearchParams({
-      'filter[status_id]': String(CANDIDATE_STATUS_ID),
+      'filter[status_id]': String(statusId),
       include: 'contact.client,status,custom_fields',
       limit: '50',
       page: String(n),
@@ -92,9 +92,21 @@ export async function fetchCandidateCards(): Promise<{ cards: KeycrmCard[]; trun
     const p = await page(n);
     if (Array.isArray(p?.data)) all.push(...p.data);
   }
+  return { cards: all.filter((c) => c && c.id !== undefined && Number(c.status_id) === statusId), truncated: totalPages > CANDIDATES_MAX_PAGES };
+}
+
+/** Ліди в статусах, з яких можна вручну записати на співбесіду (MANUAL_STATUSES). Статуси читаються послідовно. */
+export async function fetchCandidateCards(): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
   const seen = new Set<string>();
-  const cards = all.filter((c) => c && c.id !== undefined && Number(c.status_id) === CANDIDATE_STATUS_ID && !seen.has(String(c.id)) && !!seen.add(String(c.id)));
-  return { cards, truncated: totalPages > CANDIDATES_MAX_PAGES };
+  const cards: KeycrmCard[] = [];
+  let truncated = false;
+  for (const [i, status] of MANUAL_STATUSES.entries()) {
+    if (i) await sleep(1000);
+    const r = await fetchStatusCards(status.id);
+    truncated ||= r.truncated;
+    for (const c of r.cards) if (!seen.has(String(c.id))) { seen.add(String(c.id)); cards.push(c); }
+  }
+  return { cards, truncated };
 }
 
 export async function fetchCard(cardId: string): Promise<KeycrmCard | null> {

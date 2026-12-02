@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { useAddParticipant, useCandidates } from '@/hooks/use-sessions';
 import { ClientApiError } from '@/lib/api-client';
 import { formatDate, formatTime, formatWeekdayShort } from '@/lib/time';
+import { MANUAL_STATUSES } from '@/lib/config';
 import type { Candidate, Session } from '@/lib/types';
 import { PipelineDot } from './pipeline-filter';
 import { Button, cx, Modal, Skeleton } from './ui';
@@ -13,10 +14,17 @@ import { Button, cx, Modal, Skeleton } from './ui';
 const when = (iso: string) => `${formatWeekdayShort(iso)}, ${formatDate(iso)}, ${formatTime(iso)}`;
 const currentInterview = (c: Candidate) => (c.interviewAt ? when(c.interviewAt) : c.interviewRaw || null);
 
-/** Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусі «Запросили на 1 тур». */
+const STATUSES = MANUAL_STATUSES.map((s) => s.name).map((n) => `«${n}»`).join(' і ');
+type StatusFilter = 'all' | number;
+
+/**
+ * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах «Запросили на 1 тур» і «Відібрано».
+ * «Запросили на 1 тур» записуються підтвердженими, «Відібрано» — бронню, яку підтверджує голосовий агент.
+ */
 export function AddCandidate({ session }: { session: Session }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
+  const [status, setStatus] = useState<StatusFilter>('all');
   const [picked, setPicked] = useState<Candidate | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -35,11 +43,11 @@ export function AddCandidate({ session }: { session: Session }) {
 
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const all = query.data?.candidates ?? [];
+    const all = (query.data?.candidates ?? []).filter((c) => status === 'all' || c.statusId === status);
     if (!needle) return all;
     const digits = needle.replace(/\D/g, '');
     return all.filter((c) => c.name.toLowerCase().includes(needle) || c.pipelineName.toLowerCase().includes(needle) || (digits.length >= 3 && c.phone.replace(/\D/g, '').includes(digits)));
-  }, [query.data, q]);
+  }, [query.data, q, status]);
 
   const close = () => { setOpen(false); setQ(''); root.current?.querySelector<HTMLButtonElement>('button[aria-haspopup]')?.focus(); };
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -60,7 +68,7 @@ export function AddCandidate({ session }: { session: Session }) {
         variant="secondary"
         onClick={() => setOpen((v) => !v)}
         disabled={!!blocked}
-        title={blocked ?? 'Записати ліда зі статусу «Запросили на 1 тур»'}
+        title={blocked ?? `Записати ліда зі статусу ${STATUSES}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
@@ -71,7 +79,17 @@ export function AddCandidate({ session }: { session: Session }) {
       {open && (
         <div className="absolute right-0 top-full z-30 mt-2 w-[min(440px,calc(100vw-3rem))] overflow-hidden rounded-xl border border-line bg-surface text-left shadow-pop">
           <div className="border-b border-line p-3">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">Ліди у статусі «Запросили на 1 тур»</p>
+            <div className="mb-2 flex flex-wrap gap-1" role="group" aria-label="Статус ліда в KeyCRM">
+              {([['all', 'Усі'] as const, ...MANUAL_STATUSES.map((st) => [st.id, st.name] as const)]).map(([value, label]) => {
+                const n = value === 'all' ? query.data?.candidates.length : query.data?.candidates.filter((c) => c.statusId === value).length;
+                return (
+                  <button key={value} type="button" aria-pressed={status === value} onClick={() => setStatus(value)}
+                    className={cx('rounded-md px-2 py-1 text-xs font-semibold transition-colors', status === value ? 'bg-primary-50 text-primary' : 'text-ink-muted hover:bg-neutral-50')}>
+                    {label}{n !== undefined && <span className="ml-1 tabular-nums opacity-70">{n}</span>}
+                  </button>
+                );
+              })}
+            </div>
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-soft" />
               <input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ім'я, телефон або воронка" aria-label="Пошук ліда"
@@ -89,7 +107,7 @@ export function AddCandidate({ session }: { session: Session }) {
               </div>
             ) : list.length === 0 ? (
               <p className="px-3 py-6 text-center text-sm text-ink-soft">
-                {query.data?.candidates.length ? 'Нікого не знайдено' : 'У статусі «Запросили на 1 тур» зараз немає лідів'}
+                {query.data?.candidates.length ? 'Нікого не знайдено' : `У статусах ${STATUSES} зараз немає лідів`}
               </p>
             ) : (
               list.map((c) => {
@@ -116,6 +134,7 @@ export function AddCandidate({ session }: { session: Session }) {
                       ) : null}
                     </span>
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-muted">
+                      <StatusTag candidate={c} />
                       {c.phone && <span className="inline-flex items-center gap-1 tabular-nums"><Phone className="h-3 w-3" />{c.phone}</span>}
                       {c.pipelineName && (
                         <span className={cx('inline-flex min-w-0 items-center gap-1.5', samePipeline && 'font-medium text-ink')}>
@@ -153,16 +172,18 @@ function ConfirmAdd({ session, candidate, onClose }: { session: Session; candida
   const add = useAddParticipant(session.id);
   const [err, setErr] = useState<string | null>(null);
   const now = currentInterview(candidate);
+  const reserve = candidate.registration === 'Reserved';
 
   async function confirm() {
     if (add.isPending) return;
     setErr(null);
     try {
       const r = await add.mutateAsync(candidate.cardId);
+      const done = r.registration === 'Reserved' ? 'Кандидата заброньовано' : 'Кандидата записано';
       if (r.keycrmSync === 'Failed') {
-        toast.warning('Кандидата записано, але KeyCRM не оновлено', { description: r.warning, duration: 12000 });
+        toast.warning(`${done}, але KeyCRM не оновлено`, { description: r.warning, duration: 12000 });
       } else {
-        toast.success('Кандидата записано', { description: `${candidate.name} · ${when(session.startDate)}` });
+        toast.success(done, { description: `${candidate.name} · ${when(session.startDate)}${r.registration === 'Reserved' ? ' · чекає дзвінка агента' : ''}` });
       }
       onClose();
     } catch (e) {
@@ -171,10 +192,10 @@ function ConfirmAdd({ session, candidate, onClose }: { session: Session; candida
   }
 
   return (
-    <Modal open size="sm" onClose={onClose} closeDisabled={add.isPending} title="Записати кандидата?" description={session.name}
+    <Modal open size="sm" onClose={onClose} closeDisabled={add.isPending} title={reserve ? 'Забронювати місце кандидату?' : 'Записати кандидата?'} description={session.name}
       footer={<>
         <Button variant="secondary" onClick={onClose} disabled={add.isPending}>Скасувати</Button>
-        <Button onClick={confirm} loading={add.isPending} data-autofocus>Записати</Button>
+        <Button onClick={confirm} loading={add.isPending} data-autofocus>{reserve ? 'Забронювати' : 'Записати'}</Button>
       </>}>
       <div className="space-y-3 text-sm">
         <div className="rounded-lg border border-line px-3 py-2.5">
@@ -182,7 +203,13 @@ function ConfirmAdd({ session, candidate, onClose }: { session: Session; candida
           <p className="mt-0.5 text-ink-muted">
             {[candidate.phone, candidate.pipelineName].filter(Boolean).join(' · ') || `Картка KeyCRM #${candidate.cardId}`}
           </p>
+          <p className="mt-1.5 text-xs"><StatusTag candidate={candidate} /></p>
         </div>
+        <p className="rounded-lg border border-line px-3 py-2.5 text-ink">
+          {reserve
+            ? <>Лід у статусі «{candidate.statusName}», тож запис буде <b>бронню</b>. Голосовий агент подзвонить кандидату: «так» підтвердить співбесіду, «ні» зніме бронь і звільнить місце.</>
+            : <>Лід у статусі «{candidate.statusName}», тож запис буде одразу <b>підтвердженим</b>.</>}
+        </p>
         <div className="rounded-lg bg-primary-50 px-3 py-2.5 text-ink">
           <p className="text-xs font-medium text-ink-muted">Час співбесіди в KeyCRM буде перезаписано</p>
           <p className="mt-1">
@@ -209,5 +236,13 @@ function ConfirmAdd({ session, candidate, onClose }: { session: Session; candida
         {err && <p className="rounded-lg bg-danger-50 px-3 py-2 text-danger-700" role="alert">{err}</p>}
       </div>
     </Modal>
+  );
+}
+
+function StatusTag({ candidate }: { candidate: Candidate }) {
+  return (
+    <span className={cx('inline-flex rounded px-1.5 py-px text-[11px] font-semibold', candidate.registration === 'Reserved' ? 'bg-primary-50 text-primary' : 'bg-neutral-100 text-ink-muted')}>
+      {candidate.statusName}
+    </span>
   );
 }

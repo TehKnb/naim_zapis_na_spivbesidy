@@ -17,6 +17,15 @@ export const KEYCRM_APPLY_CHECKS = 6;
 export const KEYCRM_APPLY_DELAY_MS = Number(process.env.KEYCRM_APPLY_DELAY_MS) > 0 ? Number(process.env.KEYCRM_APPLY_DELAY_MS) : 1500;
 /** Статус «Відібрано»: з нього приходить webhook бронювання. Переносити на ближчу дату можна лише лідів, які ще в ньому (агент їм ще не дзвонив). */
 export const SELECTED_STATUS_ID = 30;
+/**
+ * Статуси KeyCRM, з яких менеджер може вручну записати ліда на співбесіду, і статус запису:
+ * «Запросили на 1 тур» — одразу підтверджено; «Відібрано» — бронь, яку підтверджує або знімає голосовий агент.
+ */
+export const MANUAL_STATUSES: readonly { id: number; name: string; registration: 'Confirmed' | 'Reserved' }[] = [
+  { id: CANDIDATE_STATUS_ID, name: 'Запросили на 1 тур', registration: 'Confirmed' },
+  { id: SELECTED_STATUS_ID, name: 'Відібрано', registration: 'Reserved' },
+];
+export const manualStatus = (statusId: unknown) => MANUAL_STATUSES.find((s) => s.id === Number(statusId)) ?? null;
 /** Не переносити лідів у сесію, що починається раніше ніж за стільки хвилин (як MIN_LEAD_MINUTES у workflow бронювання). */
 export const REBALANCE_MIN_LEAD_MINUTES = 0;
 /** Обмеження одного перерозподілу: перенесень і перевірок карток KeyCRM (ліміт запитів KeyCRM). */

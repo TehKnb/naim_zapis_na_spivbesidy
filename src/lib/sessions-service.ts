@@ -5,7 +5,7 @@
  */
 import { DateTime } from 'luxon';
 import { ApiFailure } from './api-failure';
-import { CANDIDATE_STATUS_ID, INTERVIEW_FIELD_UUID } from './config';
+import { INTERVIEW_FIELD_UUID, MANUAL_STATUSES, manualStatus } from './config';
 import { query, transaction, type Tx } from './db';
 import { cardField, cardName, cardPhone, cardPipelineId, fetchCandidateCards, fetchCard, interviewIso, KeycrmError, writeInterviewTime } from './keycrm';
 import { TZ } from './time';
@@ -252,7 +252,7 @@ export async function closeSession(sessionId: string): Promise<Session> {
 const keycrmFailure = (prefix: string, e: unknown) =>
   e instanceof KeycrmError ? new ApiFailure(502, 'KEYCRM_ERROR', `${prefix} ${e.message}`) : e;
 
-export async function listCandidates(sessionId: string): Promise<{ candidates: Candidate[]; statusId: number; truncated: boolean }> {
+export async function listCandidates(sessionId: string): Promise<{ candidates: Candidate[]; truncated: boolean }> {
   const [here] = await query<SessionRow>('SELECT * FROM interview_sessions WHERE session_id = $1', [sessionId]);
   if (!here) throw notFound();
   let fetched: Awaited<ReturnType<typeof fetchCandidateCards>>;
@@ -277,10 +277,14 @@ export async function listCandidates(sessionId: string): Promise<{ candidates: C
       const pid = cardPipelineId(c);
       const regs = regsByCard.get(String(c.id)) ?? [];
       const raw = cardField(c, INTERVIEW_FIELD_UUID);
+      const status = manualStatus(c.status_id) ?? MANUAL_STATUSES[0];
       return {
         cardId: String(c.id),
         name: cardName(c),
         phone: cardPhone(c),
+        statusId: status.id,
+        statusName: status.name,
+        registration: status.registration,
         pipelineId: pid,
         pipelineName: pipelineName(pid),
         interviewAt: interviewIso(raw),
@@ -302,11 +306,12 @@ export async function listCandidates(sessionId: string): Promise<{ candidates: C
         Number(b.pipelineId === herePipeline) - Number(a.pipelineId === herePipeline) ||
         a.name.localeCompare(b.name, 'uk', { numeric: true }),
     );
-  return { candidates, statusId: CANDIDATE_STATUS_ID, truncated: fetched.truncated };
+  return { candidates, truncated: fetched.truncated };
 }
 
 /**
- * Записує ліда на співбесіду: попередні активні записи на інші співбесіди скасовуються,
+ * Записує ліда на співбесіду: «Запросили на 1 тур» — підтвердженим записом, «Відібрано» — бронню
+ * (її підтверджує або знімає голосовий агент). Попередні активні записи на інші співбесіди скасовуються,
  * потім у картку KeyCRM пишеться новий час (статус картки не змінюється).
  * Якщо KeyCRM не оновився — запис лишається з keycrm_sync = Failed, його можна повторити.
  */
@@ -324,7 +329,8 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     throw keycrmFailure('Не вдалося отримати картку з KeyCRM.', e);
   }
   if (!card) throw new ApiFailure(404, 'CARD_NOT_FOUND', 'Картку KeyCRM не знайдено');
-  if (Number(card.status_id) !== CANDIDATE_STATUS_ID) throw new ApiFailure(409, 'WRONG_STATUS', 'Лід уже не в статусі «Запросили на 1 тур». Оновіть список.');
+  const status = manualStatus(card.status_id);
+  if (!status) throw new ApiFailure(409, 'WRONG_STATUS', `Лід уже не в статусі ${MANUAL_STATUSES.map((s) => `«${s.name}»`).join(' чи ')}. Оновіть список.`);
 
   const booked = await transaction(async (tx) => {
     const s = await lockSession(tx, sessionId);
@@ -360,8 +366,8 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     const participant = (
       await tx.query<ParticipantRow>(
         `INSERT INTO interview_participants (keycrm_id, name, phone, session_id, registration_status, keycrm_sync, sync_error)
-         VALUES ($1, $2, $3, $4, 'Confirmed', 'Pending', '') RETURNING *`, // ручний запис менеджером — одразу підтверджено
-        [cardId, cardName(card!), cardPhone(card!), sessionId],
+         VALUES ($1, $2, $3, $4, $5, 'Pending', '') RETURNING *`, // «Запросили на 1 тур» — одразу підтверджено; «Відібрано» — бронь до дзвінка агента
+        [cardId, cardName(card!), cardPhone(card!), sessionId, status.registration],
       )
     ).rows[0];
     const newCount = count + 1;
@@ -382,6 +388,7 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
       session,
       keycrmSync: 'Failed',
       previousCancelled: booked.previousCount,
+      registration: status.registration,
       warning: `Кандидата записано, але поле співбесіди в KeyCRM не оновлено. Деталі — у sync_error (interview_participants). ${text}`,
     };
   }
@@ -391,5 +398,6 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     session,
     keycrmSync: 'Synced',
     previousCancelled: booked.previousCount,
+    registration: status.registration,
   };
 }

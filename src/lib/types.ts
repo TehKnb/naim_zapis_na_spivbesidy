@@ -76,11 +76,15 @@ export interface SessionInput {
   responsibleIds: number[];
 }
 
-/** Лід KeyCRM у статусі «Запросили на 1 тур» — кандидат для ручного запису на співбесіду. */
+/** Лід KeyCRM у статусі «Запросили на 1 тур» або «Відібрано» — кандидат для ручного запису на співбесіду. */
 export interface Candidate {
   cardId: string;
   name: string;
   phone: string;
+  /** Статус картки KeyCRM і статус, який отримає запис: Confirmed («Запросили на 1 тур») або Reserved («Відібрано»). */
+  statusId: number;
+  statusName: string;
+  registration: 'Confirmed' | 'Reserved';
   pipelineId: number | null;
   pipelineName: string;
   /** Поточний час співбесіди з поля KeyCRM (ISO UTC); null — не заповнено або не розпізнано. */
@@ -99,6 +103,8 @@ export interface AddParticipantResult {
   session: Session;
   keycrmSync: 'Synced' | 'Failed';
   previousCancelled: number;
+  /** Статус створеного запису: Reserved — бронь чекає підтвердження голосовим агентом. */
+  registration: 'Confirmed' | 'Reserved';
   warning?: string;
 }
 

@@ -4,7 +4,7 @@ import { listCandidates } from '@/lib/sessions-service';
 
 export const dynamic = 'force-dynamic';
 
-/** Ліди KeyCRM у статусі «Запросили на 1 тур» для ручного запису на цю співбесіду. */
+/** Ліди KeyCRM у статусах «Запросили на 1 тур» і «Відібрано» для ручного запису на цю співбесіду. */
 export function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   return guarded(async () => {
     const { candidates, truncated } = await listCandidates(sessionIdParam((await params).id));
