@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
 import { ApiFailure } from '@/lib/api-failure';
 import { handleAgentResponse, logAgentEvent, rebalancePipeline, writeNextContactForCard } from '@/lib/agent-service';
+import { isVoiceAgentPaused } from '@/lib/config';
 import { errorResponse } from '@/lib/server-route';
 
 export const dynamic = 'force-dynamic';
@@ -11,6 +12,7 @@ export const dynamic = 'force-dynamic';
  *   POST /api/webhooks/voice-agent
  *   { "card_id": 12345, "confirmed": true, "status_id": 31 }
  * card_id — ID картки KeyCRM; confirmed — чи підходить кандидату час співбесіди; status_id — необов'язково (у журнал).
+ * На паузі (VOICE_AGENT_PAUSED, див. lib/config.ts) запит лише записується в журнал: 200 і result = paused.
  * Без авторизації адмінпанелі. Якщо задано VOICE_AGENT_WEBHOOK_TOKEN — потрібен ?token=… в адресі.
  */
 const YES = new Set(['true', '1', 'yes', 'так', 'y', 'confirmed']);
@@ -65,6 +67,13 @@ export async function POST(req: Request) {
     if (Object.keys(fields).length) {
       await logAgentEvent({ cardId, confirmed, statusId, payload: body, result: 'invalid', details: fields });
       throw new ApiFailure(400, 'VALIDATION_ERROR', Object.values(fields).join('; '), { fields });
+    }
+
+    // Пауза: нічого не змінюємо ні в базі, ні в KeyCRM. Код 200, щоб агент не повторював запит
+    if (isVoiceAgentPaused()) {
+      const result = { ok: true, result: 'paused', card_id: cardId, message: 'Обробку відповідей агента тимчасово вимкнено — запит записано в журнал, нічого не змінено.' };
+      await logAgentEvent({ cardId, confirmed, statusId, payload: body, result: 'paused', details: result });
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
     }
 
     const { result, freedPipelines, writeNextContact } = await handleAgentResponse({ cardId, confirmed: confirmed!, statusId, payload: body });

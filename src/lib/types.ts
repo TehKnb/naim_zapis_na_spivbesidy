@@ -76,12 +76,12 @@ export interface SessionInput {
   responsibleIds: number[];
 }
 
-/** Лід KeyCRM у статусі «Запросили на 1 тур» або «Відібрано» — кандидат для ручного запису на співбесіду. */
+/** Лід KeyCRM у статусі «Запросили на 1 тур», «Відібрано» або «Передзвонити» — кандидат для ручного запису на співбесіду. */
 export interface Candidate {
   cardId: string;
   name: string;
   phone: string;
-  /** Статус картки KeyCRM і статус, який отримає запис: Confirmed («Запросили на 1 тур») або Reserved («Відібрано»). */
+  /** Статус картки KeyCRM і статус, який отримає запис: Confirmed («Запросили на 1 тур») або Reserved («Відібрано», «Передзвонити»). */
   statusId: number;
   statusName: string;
   registration: 'Confirmed' | 'Reserved';

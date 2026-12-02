@@ -310,7 +310,7 @@ export async function listCandidates(sessionId: string): Promise<{ candidates: C
 }
 
 /**
- * Записує ліда на співбесіду: «Запросили на 1 тур» — підтвердженим записом, «Відібрано» — бронню
+ * Записує ліда на співбесіду: «Запросили на 1 тур» — підтвердженим записом, «Відібрано» і «Передзвонити» — бронню
  * (її підтверджує або знімає голосовий агент). Попередні активні записи на інші співбесіди скасовуються,
  * потім у картку KeyCRM пишеться новий час (статус картки не змінюється).
  * Якщо KeyCRM не оновився — запис лишається з keycrm_sync = Failed, його можна повторити.
@@ -330,7 +330,7 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
   }
   if (!card) throw new ApiFailure(404, 'CARD_NOT_FOUND', 'Картку KeyCRM не знайдено');
   const status = manualStatus(card.status_id);
-  if (!status) throw new ApiFailure(409, 'WRONG_STATUS', `Лід уже не в статусі ${MANUAL_STATUSES.map((s) => `«${s.name}»`).join(' чи ')}. Оновіть список.`);
+  if (!status) throw new ApiFailure(409, 'WRONG_STATUS', `Лід уже не в жодному зі статусів ${MANUAL_STATUSES.map((s) => `«${s.name}»`).join(', ')}. Оновіть список.`);
 
   const booked = await transaction(async (tx) => {
     const s = await lockSession(tx, sessionId);
@@ -366,7 +366,7 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     const participant = (
       await tx.query<ParticipantRow>(
         `INSERT INTO interview_participants (keycrm_id, name, phone, session_id, registration_status, keycrm_sync, sync_error)
-         VALUES ($1, $2, $3, $4, $5, 'Pending', '') RETURNING *`, // «Запросили на 1 тур» — одразу підтверджено; «Відібрано» — бронь до дзвінка агента
+         VALUES ($1, $2, $3, $4, $5, 'Pending', '') RETURNING *`, // «Запросили на 1 тур» — одразу підтверджено; «Відібрано» і «Передзвонити» — бронь до дзвінка агента
         [cardId, cardName(card!), cardPhone(card!), sessionId, status.registration],
       )
     ).rows[0];

@@ -14,12 +14,12 @@ import { Button, cx, Modal, Skeleton } from './ui';
 const when = (iso: string) => `${formatWeekdayShort(iso)}, ${formatDate(iso)}, ${formatTime(iso)}`;
 const currentInterview = (c: Candidate) => (c.interviewAt ? when(c.interviewAt) : c.interviewRaw || null);
 
-const STATUSES = MANUAL_STATUSES.map((s) => s.name).map((n) => `«${n}»`).join(' і ');
+const STATUSES = MANUAL_STATUSES.map((s) => s.name).map((n) => `«${n}»`).join(', ');
 type StatusFilter = 'all' | number;
 
 /**
- * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах «Запросили на 1 тур» і «Відібрано».
- * «Запросили на 1 тур» записуються підтвердженими, «Відібрано» — бронню, яку підтверджує голосовий агент.
+ * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах «Запросили на 1 тур», «Відібрано» і «Передзвонити».
+ * «Запросили на 1 тур» записуються підтвердженими, решта — бронню, яку підтверджує голосовий агент.
  */
 export function AddCandidate({ session }: { session: Session }) {
   const [open, setOpen] = useState(false);
@@ -68,7 +68,7 @@ export function AddCandidate({ session }: { session: Session }) {
         variant="secondary"
         onClick={() => setOpen((v) => !v)}
         disabled={!!blocked}
-        title={blocked ?? `Записати ліда зі статусу ${STATUSES}`}
+        title={blocked ?? `Записати ліда зі статусів ${STATUSES}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
@@ -163,12 +163,12 @@ export function AddCandidate({ session }: { session: Session }) {
         </div>
       )}
 
-      {picked && <ConfirmAdd session={session} candidate={picked} onClose={() => setPicked(null)} />}
+      {picked && <ConfirmAdd session={session} candidate={picked} agentPaused={query.data?.agentPaused ?? false} onClose={() => setPicked(null)} />}
     </div>
   );
 }
 
-function ConfirmAdd({ session, candidate, onClose }: { session: Session; candidate: Candidate; onClose: () => void }) {
+function ConfirmAdd({ session, candidate, agentPaused, onClose }: { session: Session; candidate: Candidate; agentPaused: boolean; onClose: () => void }) {
   const add = useAddParticipant(session.id);
   const [err, setErr] = useState<string | null>(null);
   const now = currentInterview(candidate);
@@ -183,7 +183,7 @@ function ConfirmAdd({ session, candidate, onClose }: { session: Session; candida
       if (r.keycrmSync === 'Failed') {
         toast.warning(`${done}, але KeyCRM не оновлено`, { description: r.warning, duration: 12000 });
       } else {
-        toast.success(done, { description: `${candidate.name} · ${when(session.startDate)}${r.registration === 'Reserved' ? ' · чекає дзвінка агента' : ''}` });
+        toast.success(done, { description: `${candidate.name} · ${when(session.startDate)}${r.registration === 'Reserved' ? (agentPaused ? ' · бронь без підтвердження' : ' · чекає дзвінка агента') : ''}` });
       }
       onClose();
     } catch (e) {
@@ -207,7 +207,9 @@ function ConfirmAdd({ session, candidate, onClose }: { session: Session; candida
         </div>
         <p className="rounded-lg border border-line px-3 py-2.5 text-ink">
           {reserve
-            ? <>Лід у статусі «{candidate.statusName}», тож запис буде <b>бронню</b>. Голосовий агент подзвонить кандидату: «так» підтвердить співбесіду, «ні» зніме бронь і звільнить місце.</>
+            ? <>Лід у статусі «{candidate.statusName}», тож запис буде <b>бронню</b>. {agentPaused
+                ? 'Обробку відповідей голосового агента зараз вимкнено: бронь не підтвердиться і не зніметься сама.'
+                : 'Голосовий агент подзвонить кандидату: «так» підтвердить співбесіду, «ні» зніме бронь і звільнить місце.'}</>
             : <>Лід у статусі «{candidate.statusName}», тож запис буде одразу <b>підтвердженим</b>.</>}
         </p>
         <div className="rounded-lg bg-primary-50 px-3 py-2.5 text-ink">

@@ -61,7 +61,7 @@ export function useUpdateSession(id: string) {
   });
 }
 
-/** Ліди KeyCRM у статусах «Запросили на 1 тур» і «Відібрано» (завантажуються, лише коли відкрито список). */
+/** Ліди KeyCRM у статусах «Запросили на 1 тур», «Відібрано» і «Передзвонити» (завантажуються, лише коли відкрито список). */
 export function useCandidates(sessionId: string, enabled: boolean) {
   return useQuery({ queryKey: keys.candidates(sessionId), queryFn: () => api.candidates(sessionId), enabled: enabled && !!sessionId, staleTime: 30_000 });
 }
