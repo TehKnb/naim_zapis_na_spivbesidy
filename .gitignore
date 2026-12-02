@@ -8,3 +8,6 @@ next-env.d.ts
 .env.*.local
 npm-debug.log*
 .DS_Store
+
+# Резервні копії бази (персональні дані кандидатів)
+backups/
