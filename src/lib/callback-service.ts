@@ -197,11 +197,9 @@ export async function refreshAfterCall(cardId: string): Promise<void> {
   }
 }
 
-/** На Railway ввімкнено; локально — ні, бо локальна копія працює з тією самою базою. CALLBACK_REFRESH=true | false змінює це явно. */
+/** Тимчасово вимкнено всюди, доки не змінимо логіку обробки «Передзвонити». Вмикає лише CALLBACK_REFRESH=true. */
 function isCallbackRefreshOn(): boolean {
-  const v = process.env.CALLBACK_REFRESH?.trim().toLowerCase();
-  if (v === 'true' || v === 'false') return v === 'true';
-  return !!(process.env.RAILWAY_ENVIRONMENT_ID || process.env.RAILWAY_PROJECT_ID);
+  return process.env.CALLBACK_REFRESH?.trim().toLowerCase() === 'true';
 }
 
 /** Запускає регулярну перевірку разом із сервером (src/instrumentation.ts). */

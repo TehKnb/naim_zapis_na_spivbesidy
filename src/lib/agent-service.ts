@@ -235,7 +235,7 @@ async function decline(cardId: string): Promise<AgentOutcome> {
       };
     }
     if (offer?.status === 'Pending') await tx.query('UPDATE interview_offers SET answered_at = now() WHERE id = $1', [offer.id]);
-    return { result: { ...base, result: 'declined', message: 'Відповідь записано. Дату для повторного дзвінка система підтримує в картці сама.' }, refreshCard: true };
+    return { result: { ...base, result: 'declined', message: 'Відповідь записано. Дату в картці не змінено.' }, refreshCard: true };
   });
 }
 
