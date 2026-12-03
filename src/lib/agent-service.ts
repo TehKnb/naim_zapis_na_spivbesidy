@@ -4,21 +4,23 @@
  * Workflow бронювання (n8n) лише пропонує ліду сеанс: пише час у картку KeyCRM і запам'ятовує пропозицію
  * (interview_offers). Місця вона не займає і на платформі не показується.
  * Агент дзвонить і надсилає результат на /api/webhooks/voice-agent:
- *   confirmed = true  → лід з'являється в запропонованому сеансі підтвердженим записом, час пишеться в «Час наступного контакту»
+ *   confirmed = true  → лід з'являється в сеансі підтвердженим записом, час пишеться в «Час наступного контакту»
  *                       (після відповіді агенту, syncAcceptedCard). Статус картки переводить агент;
- *   confirmed = false → («ні» або не додзвонився) пропозиція знімається, поле співбесіди в картці очищається.
+ *   confirmed = false → («ні» або не додзвонився) дата в картці лишається для повторного дзвінка,
+ *                       її актуальність підтримує callback-service.ts.
  *
+ * На який час погодився лід: interview_at із запиту агента, якщо є; інакше дата в картці; інакше остання пропозиція.
  * Той самий час можуть почути кілька лідів, тому «так» приймається і понад ліміт сеансу — до OVERBOOK_SEATS зайвих місць.
  * Далі, а також коли сеанс закрили, перенесли чи він почався, рішення за менеджером: сповіщення в Discord.
  */
 import { DateTime } from 'luxon';
 import { ApiFailure } from './api-failure';
-import { OVERBOOK_SEATS } from './config';
+import { DATE_CHANGE_GRACE_MINUTES, OVERBOOK_SEATS } from './config';
 import { query, transaction, type Tx } from './db';
-import { clearInterviewTime, writeInterviewTime, writeNextContact } from './keycrm';
+import { cardInterviewIso, cardName, cardPhone, cardPipelineId, clearInterviewTime, fetchCard, sameMinute, writeInterviewTime, writeNextContact, type KeycrmCard } from './keycrm';
 import { TZ } from './time';
 
-export type AgentResultCode = 'confirmed' | 'already_confirmed' | 'cancelled' | 'already_cancelled' | 'no_booking' | 'kept_confirmed' | 'needs_manager';
+export type AgentResultCode = 'confirmed' | 'already_confirmed' | 'declined' | 'kept_confirmed' | 'needs_manager' | 'no_booking';
 
 export interface AgentResult {
   ok: true;
@@ -28,14 +30,14 @@ export interface AgentResult {
   session?: { id: string; name: string; start_date: string };
   /** Чому потрібен менеджер (result = needs_manager). */
   reason?: string;
-  keycrm?: 'Synced' | 'Failed';
-  warning?: string;
 }
 
 export interface AgentOutcome {
   result: AgentResult;
   /** Після відповіді агенту: записати в картку час підтвердженої співбесіди. */
   syncCard?: boolean;
+  /** Після відповіді агенту: перевірити дату в картці для повторного дзвінка. */
+  refreshCard?: boolean;
   /** Після відповіді агенту: сповістити менеджерів у Discord. */
   alert?: string[];
 }
@@ -61,6 +63,8 @@ interface OfferRow {
   status: 'Pending' | 'Accepted' | 'Declined' | 'Replaced' | 'NeedsManager';
   reason: string;
   keycrm_sync: 'Pending' | 'Synced' | 'Failed';
+  replaced_start: Date | null;
+  replaced_at: Date | null;
 }
 
 interface SessionRow {
@@ -82,9 +86,20 @@ const lead = (cardId: string, p?: { name: string; phone: string }) => [
 ];
 const HOW_TO_ADD = 'переведіть картку у «Запросили на 1 тур» і додайте ліда на сеанс в адмінпанелі';
 
-/** Обробляє відповідь агента. Повторний запит з тими самими даними безпечний. */
-export async function handleAgentResponse(cardId: string, confirmed: boolean): Promise<AgentOutcome> {
-  return confirmed ? accept(cardId) : decline(cardId);
+/**
+ * Обробляє відповідь агента. Повторний запит з тими самими даними безпечний.
+ * told — час, який агент назвав кандидату (interview_at), якщо він його передає.
+ */
+export async function handleAgentResponse(cardId: string, confirmed: boolean, told: string | null = null): Promise<AgentOutcome> {
+  if (!confirmed) return decline(cardId);
+  let card: KeycrmCard | null = null;
+  try {
+    card = await fetchCard(cardId);
+  } catch (e) {
+    // Без картки спираємось на interview_at і запам'ятовану пропозицію
+    console.error(`[agent] картка ${cardId}:`, e instanceof Error ? e.message : e);
+  }
+  return accept(cardId, told, card);
 }
 
 /** Записи й остання пропозиція картки під блокуванням (спершу картка, потім сеанси — той самий порядок, що й у ручному записі). */
@@ -118,138 +133,110 @@ export const reopenSessions = (tx: Tx, ids: string[]) =>
 
 // ---------- «Так» ----------
 
-async function accept(cardId: string): Promise<AgentOutcome> {
+async function accept(cardId: string, told: string | null, card: KeycrmCard | null): Promise<AgentOutcome> {
   return transaction(async (tx): Promise<AgentOutcome> => {
     const base = { ok: true as const, card_id: cardId };
     const { rows, active, offer } = await lockCard(tx, cardId);
+    if (active.length) return { result: { ...base, result: 'already_confirmed', message: 'Співбесіду вже було підтверджено раніше.', session: view(active[active.length - 1]) }, syncCard: true };
+    if (offer?.status === 'NeedsManager') return needsManager(cardId, offer.start_date, offer.reason);
 
-    if (active.length) {
-      // Бронь (Reserved) могла лишитись від попередньої версії — підтверджуємо її
-      const reserved = active.filter((r) => r.registration_status === 'Reserved');
-      if (reserved.length) await tx.query("UPDATE interview_participants SET registration_status = 'Confirmed', confirmed_at = now() WHERE id = ANY($1::int[])", [reserved.map((r) => r.id)]);
-      const main = active[active.length - 1];
+    const pending = offer?.status === 'Pending' ? offer : undefined;
+    const person = card ? { name: cardName(card), phone: cardPhone(card) } : offer ?? rows[rows.length - 1];
+    /** Рішення за менеджером: пропозиція більше не діє, повторне «так» другого сповіщення не дасть. */
+    const toManager = async (reason: string, at: Date, s?: SessionRow, count?: number) => {
+      if (pending) await tx.query("UPDATE interview_offers SET status = 'NeedsManager', reason = $2, answered_at = now() WHERE id = $1", [pending.id, reason]);
+      return needsManager(cardId, at, reason, { person, s, count, pending });
+    };
+
+    if (!told && pending?.replaced_at && pending.replaced_start && Date.now() - new Date(pending.replaced_at).getTime() < DATE_CHANGE_GRACE_MINUTES * 60_000) {
+      return toManager('date_changed', pending.start_date);
+    }
+
+    const cardIso = card ? cardInterviewIso(card) : null;
+    const want = told ?? cardIso ?? (pending ? iso(pending.start_date) : null);
+    if (!want) {
       return {
-        result: { ...base, result: reserved.length ? 'confirmed' : 'already_confirmed', message: reserved.length ? 'Співбесіду підтверджено.' : 'Співбесіду вже було підтверджено раніше.', session: view(main) },
-        syncCard: true,
+        result: { ...base, result: 'no_booking', message: 'Невідомо, на який час погодився кандидат: дати немає ні в запиті, ні в картці. Нічого не змінено, менеджера сповіщено.' },
+        alert: ['⚠️ **Лід погодився, але його не записано на співбесіду**', '**Причина:** невідомо, на який час: у картці немає дати співбесіди, і система її не пропонувала.', `**Що робити:** уточніть час у ліда, потім ${HOW_TO_ADD}.`, ...lead(cardId, person)],
       };
     }
 
-    if (!offer || offer.status !== 'Pending') {
-      if (offer?.status === 'NeedsManager') return needsManager(cardId, offer, offer.reason, false);
-      // Погодився, але чинної пропозиції немає: час не вгадуємо, повідомляємо менеджера
-      const person = offer ?? rows[rows.length - 1];
-      const why = !offer ? 'система не пропонувала цьому ліду часу співбесіди'
-        : offer.status === 'Declined' ? `раніше агент передав «ні» або не додзвонився, тож запропонований час (${kyiv(offer.start_date)}) уже знято`
-        : offer.status === 'Accepted' ? `лід уже погоджувався на ${kyiv(offer.start_date)}, але того запису вже немає (його прибрали або співбесіда минула)`
-        : 'попередню пропозицію замінено, а запису на майбутню співбесіду немає';
-      return {
-        result: { ...base, result: 'no_booking', message: 'Для цієї картки немає чинної пропозиції часу — нічого не змінено.' },
-        alert: ['⚠️ **Лід погодився, але його не записано на співбесіду**', `**Причина:** ${why}.`, `**Що робити:** уточніть час у ліда, потім ${HOW_TO_ADD}.`, ...lead(cardId, person)],
-      };
+    let sessionId = pending && sameMinute(want, pending.start_date) ? pending.session_id : undefined;
+    if (!sessionId) {
+      // Час не з нашої пропозиції (поставив менеджер чи інша автоматизація): шукаємо сеанс цієї воронки на цей час
+      const pipelineId = card ? cardPipelineId(card) : null;
+      const [found] = (
+        await tx.query<{ session_id: string }>(
+          `SELECT s.session_id FROM interview_sessions s
+            WHERE date_trunc('minute', s.start_date) = date_trunc('minute', $1::timestamptz)
+              AND s.pipeline_id = COALESCE($2::int, (SELECT pipeline_id FROM interview_sessions WHERE session_id = $3))
+            ORDER BY (s.status = 'Closed'), (SELECT count(*) FROM interview_participants p WHERE p.session_id = s.session_id AND p.registration_status <> 'Cancelled') - s.max_participants, s.id LIMIT 1`,
+          [want, pipelineId, pending?.session_id ?? null],
+        )
+      ).rows;
+      if (!found) return toManager('no_session', new Date(want));
+      sessionId = found.session_id;
     }
 
-    const [s] = await lockSessions(tx, [offer.session_id]);
+    const [s] = await lockSessions(tx, [sessionId]);
     const count = (await tx.query<{ n: number }>("SELECT count(*)::int AS n FROM interview_participants WHERE session_id = $1 AND registration_status <> 'Cancelled'", [s.session_id])).rows[0].n;
-    const reason = new Date(s.start_date).getTime() !== new Date(offer.start_date).getTime() ? 'session_moved'
+    const reason = !sameMinute(s.start_date, want) ? 'session_moved'
       : new Date(s.start_date).getTime() <= Date.now() ? 'session_past'
       : s.status === 'Closed' ? 'session_closed'
       : count >= s.max_participants + OVERBOOK_SEATS ? 'overflow'
       : '';
-    if (reason) {
-      await tx.query("UPDATE interview_offers SET status = 'NeedsManager', reason = $2, answered_at = now() WHERE id = $1", [offer.id, reason]);
-      return needsManager(cardId, offer, reason, true, s, count);
-    }
+    if (reason) return toManager(reason, new Date(want), s, count);
 
+    const synced = card ? !!cardIso && sameMinute(cardIso, s.start_date) : pending?.keycrm_sync === 'Synced' && pending.session_id === s.session_id;
     await tx.query(
       `INSERT INTO interview_participants (keycrm_id, name, phone, session_id, registration_status, confirmed_at, keycrm_sync, sync_error)
        VALUES ($1, $2, $3, $4, 'Confirmed', now(), $5, '')`,
-      [cardId, offer.name, offer.phone, s.session_id, offer.keycrm_sync === 'Synced' ? 'Synced' : 'Pending'],
+      [cardId, person?.name ?? '', person?.phone ?? '', s.session_id, synced ? 'Synced' : 'Pending'],
     );
-    await tx.query("UPDATE interview_offers SET status = 'Accepted', answered_at = now() WHERE id = $1", [offer.id]);
+    if (pending) await tx.query('UPDATE interview_offers SET status = $2, answered_at = now() WHERE id = $1', [pending.id, pending.session_id === s.session_id ? 'Accepted' : 'Replaced']);
     if (s.status === 'Open' && count + 1 >= s.max_participants) await tx.query("UPDATE interview_sessions SET status = 'Full' WHERE session_id = $1", [s.session_id]);
     return { result: { ...base, result: 'confirmed', message: 'Співбесіду підтверджено, кандидата записано.', session: view(s) }, syncCard: true };
   });
 }
 
-/** Лід погодився на запропонований час, але записати його туди не можна. На інший час не переносимо. */
-function needsManager(cardId: string, offer: OfferRow, reason: string, first: boolean, s?: SessionRow, count = 0): AgentOutcome {
+/** Лід погодився, але записати його на цей час не можна. На інший час не переносимо. Без info — повторне «так», сповіщення вже було. */
+function needsManager(cardId: string, at: Date, reason: string, info?: { person?: { name: string; phone: string }; s?: SessionRow; count?: number; pending?: OfferRow }): AgentOutcome {
+  const { person, s, count, pending } = info ?? {};
   const text: Record<string, string> = {
-    overflow: s ? `на сеансі вже ${count} учасників при ліміті ${s.max_participants} (запас +${OVERBOOK_SEATS} вичерпано)` : 'місць на сеансі вже немає',
+    overflow: s ? `на сеансі вже ${count} учасників при ліміті ${s.max_participants} (запас +${OVERBOOK_SEATS} вичерпано)` : '',
     session_closed: 'сеанс закрито',
     session_past: 'сеанс уже почався',
-    session_moved: s ? `сеанс перенесено на ${kyiv(s.start_date)}` : 'сеанс перенесено на інший час',
+    session_moved: s ? `сеанс перенесено на ${kyiv(s.start_date)}` : '',
+    no_session: 'у цій воронці немає сеансу на цей час',
+    date_changed: pending?.replaced_start ? `дату в картці щойно змінено з ${kyiv(pending.replaced_start)} на ${kyiv(pending.start_date)}, тож невідомо, який час назвав агент` : '',
   };
   return {
-    result: { ok: true, card_id: cardId, result: 'needs_manager', reason, message: 'Кандидат погодився, але на цей час записати його не можна. Менеджера сповіщено, запис не створено.' },
-    alert: first
-      ? ['⚠️ **Лід погодився, але його не записано на співбесіду**', `**Час, на який погодився:** ${kyiv(offer.start_date)}`, `**Причина:** ${text[reason] ?? reason}.`,
-         `**Що робити:** домовтеся з лідом про час, потім ${HOW_TO_ADD}. Щоб додати на заповнений сеанс, спершу збільште максимум учасників.`, ...lead(cardId, offer)]
-      : undefined,
+    result: { ok: true, card_id: cardId, result: 'needs_manager', reason, message: 'Кандидат погодився, але записати його автоматично не можна. Менеджера сповіщено, запис не створено.' },
+    alert: info && ['⚠️ **Лід погодився, але його не записано на співбесіду**', reason === 'date_changed' ? '' : `**Час, на який погодився:** ${kyiv(at)}`, `**Причина:** ${text[reason]}.`,
+      `**Що робити:** домовтеся з лідом про час, потім ${HOW_TO_ADD}.${reason === 'overflow' ? ' Щоб додати на заповнений сеанс, спершу збільште максимум учасників.' : ''}`, ...lead(cardId, person)],
   };
 }
 
 // ---------- «Ні» або не додзвонився ----------
 
 async function decline(cardId: string): Promise<AgentOutcome> {
-  const base = { ok: true as const, card_id: cardId };
-  type Decision = { done: AgentOutcome } | { code: 'cancelled' | 'already_cancelled'; offerId?: number; participantIds: number[]; clear: boolean };
-  const d = await transaction(async (tx): Promise<Decision> => {
-    const { rows, active, offer } = await lockCard(tx, cardId);
-
-    const confirmed = active.filter((r) => r.registration_status === 'Confirmed');
-    if (confirmed.length) {
+  return transaction(async (tx): Promise<AgentOutcome> => {
+    const base = { ok: true as const, card_id: cardId };
+    const { active, offer } = await lockCard(tx, cardId);
+    if (active.length) {
       // false означає і «ні», і «не додзвонився», тож підтверджений запис сам не знімається
-      const main = confirmed[confirmed.length - 1];
+      const main = active[active.length - 1];
       const told = (await tx.query<{ n: number }>(
         "SELECT count(*)::int AS n FROM interview_agent_events WHERE keycrm_id = $1 AND result = 'kept_confirmed' AND created_at > (SELECT created_at FROM interview_participants WHERE id = $2)", [cardId, main.id])).rows[0].n;
       return {
-        done: {
-          result: { ...base, result: 'kept_confirmed', message: 'Кандидат має підтверджений запис — його не змінено.', session: view(main) },
-          alert: told ? undefined : ['⚠️ **Агент передав «ні» щодо записаного ліда**', `**Співбесіда:** ${kyiv(main.start_date)}`, '**Пояснення:** лід відмовився або агент не додзвонився. Запис лишився без змін.',
-            '**Що робити:** якщо лід не прийде, приберіть його зі співбесіди в адмінпанелі.', ...lead(cardId, main)],
-        },
+        result: { ...base, result: 'kept_confirmed', message: 'Кандидат має підтверджений запис — його не змінено.', session: view(main) },
+        alert: told ? undefined : ['⚠️ **Агент передав «ні» щодо записаного ліда**', `**Співбесіда:** ${kyiv(main.start_date)}`, '**Пояснення:** лід відмовився або агент не додзвонився. Запис лишився без змін.',
+          '**Що робити:** якщо лід не прийде, приберіть його зі співбесіди в адмінпанелі.', ...lead(cardId, main)],
       };
     }
-
-    if (active.length) {
-      // Бронь (Reserved), що лишилась від попередньої версії
-      const ids = active.map((r) => r.id);
-      const sessions = [...new Set(active.map((r) => r.session_id))];
-      await lockSessions(tx, sessions);
-      await tx.query("UPDATE interview_participants SET registration_status = 'Cancelled', cancel_reason = 'agent_declined', keycrm_sync = 'Pending', sync_error = '' WHERE id = ANY($1::int[])", [ids]);
-      await reopenSessions(tx, sessions);
-      return { code: 'cancelled', participantIds: ids, clear: true };
-    }
-
-    if (offer && (offer.status === 'Pending' || offer.status === 'NeedsManager')) {
-      await tx.query("UPDATE interview_offers SET status = 'Declined', answered_at = now(), keycrm_sync = 'Pending', sync_error = '' WHERE id = $1", [offer.id]);
-      return { code: 'cancelled', offerId: offer.id, participantIds: [], clear: true };
-    }
-    // Повтор: якщо минулого разу картка не очистилась — очищаємо ще раз
-    if (offer?.status === 'Declined') return { code: 'already_cancelled', offerId: offer.id, participantIds: [], clear: offer.keycrm_sync !== 'Synced' };
-    const last = rows[rows.length - 1];
-    if (last?.registration_status === 'Cancelled' && last.cancel_reason === 'agent_declined') return { code: 'already_cancelled', participantIds: [last.id], clear: last.keycrm_sync !== 'Synced' };
-    return { done: { result: { ...base, result: 'no_booking', message: 'Для цієї картки немає чинної пропозиції часу — нічого не змінено.' } } };
+    if (offer?.status === 'Pending') await tx.query('UPDATE interview_offers SET answered_at = now() WHERE id = $1', [offer.id]);
+    return { result: { ...base, result: 'declined', message: 'Відповідь записано. Дату для повторного дзвінка система підтримує в картці сама.' }, refreshCard: true };
   });
-  if ('done' in d) return d.done;
-
-  let keycrm: 'Synced' | 'Failed' = 'Synced';
-  let warning: string | undefined;
-  if (d.clear) {
-    let error = '';
-    try {
-      await clearCardTime(cardId);
-    } catch (e) {
-      if (e instanceof ApiFailure) throw e;
-      keycrm = 'Failed';
-      error = errText(e);
-      warning = `Пропозицію знято, але поле співбесіди в KeyCRM не очищено. ${error}`;
-    }
-    if (d.offerId) await query('UPDATE interview_offers SET keycrm_sync = $2, sync_error = $3 WHERE id = $1', [d.offerId, keycrm, error]);
-    if (d.participantIds.length) await query('UPDATE interview_participants SET keycrm_sync = $2, sync_error = $3 WHERE id = ANY($1::int[])', [d.participantIds, keycrm, error]);
-  }
-  const message = d.code === 'cancelled' ? 'Запропонований час знято.' : 'Запропонований час уже було знято раніше.';
-  return { result: { ...base, result: d.code, message, keycrm, ...(warning ? { warning } : {}) } };
 }
 
 // ---------- Картка KeyCRM ----------

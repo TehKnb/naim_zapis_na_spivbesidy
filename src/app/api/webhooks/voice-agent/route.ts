@@ -2,17 +2,21 @@ import { timingSafeEqual } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
 import { ApiFailure } from '@/lib/api-failure';
 import { handleAgentResponse, logAgentEvent, syncAcceptedCard } from '@/lib/agent-service';
+import { refreshAfterCall } from '@/lib/callback-service';
 import { isVoiceAgentPaused } from '@/lib/config';
 import { sendDiscord } from '@/lib/discord';
 import { errorResponse } from '@/lib/server-route';
+import { TZ } from '@/lib/time';
+import { DateTime } from 'luxon';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * Відповідь голосового агента після дзвінка кандидату.
  *   POST /api/webhooks/voice-agent
- *   { "card_id": 12345, "confirmed": true, "status_id": 31 }
- * card_id — ID картки KeyCRM; confirmed — чи підходить кандидату час співбесіди; status_id — необов'язково (у журнал).
+ *   { "card_id": 12345, "confirmed": true, "status_id": 31, "interview_at": "2026-12-04T12:00:00+02:00" }
+ * card_id — ID картки KeyCRM; confirmed — чи підходить кандидату час співбесіди; status_id — необов'язково (у журнал);
+ * interview_at — необов'язково: час, який агент назвав кандидату (без зміщення — київський).
  * На паузі (VOICE_AGENT_PAUSED, див. lib/config.ts) запит лише записується в журнал: 200 і result = paused.
  * Без авторизації адмінпанелі. Якщо задано VOICE_AGENT_WEBHOOK_TOKEN — потрібен ?token=… в адресі.
  */
@@ -27,6 +31,14 @@ function parseBool(v: unknown): boolean | null {
     return YES.has(s) ? true : NO.has(s) ? false : null;
   }
   return null;
+}
+
+/** Час, який агент назвав кандидату. Нерозпізнаний — null (тоді орієнтуємось на картку). */
+function parseTold(v: unknown): string | null {
+  if (typeof v !== 'string' || !v.trim()) return null;
+  let d = DateTime.fromISO(v.trim(), { zone: TZ });
+  if (!d.isValid) d = DateTime.fromSQL(v.trim(), { zone: TZ });
+  return d.isValid ? d.toUTC().toISO() : null;
 }
 
 async function readBody(req: Request): Promise<Record<string, unknown>> {
@@ -77,8 +89,11 @@ export async function POST(req: Request) {
       return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
     }
 
-    const { result, syncCard, alert } = await handleAgentResponse(cardId, confirmed!);
-    await logAgentEvent({ cardId, confirmed, statusId, payload: body, result: result.result, details: result });
+    const rawTold = body.interview_at ?? body.interviewAt;
+    const told = parseTold(rawTold);
+    if (rawTold && !told) console.error(`[agent] картка ${cardId}: не розпізнано interview_at`);
+    const { result, syncCard, refreshCard, alert } = await handleAgentResponse(cardId, confirmed!, told);
+    await logAgentEvent({ cardId, confirmed, statusId, payload: body, result: result.result, details: { ...result, ...(rawTold && !told ? { interview_at_ignored: true } : {}) } });
 
     // Час підтвердженої співбесіди → картка KeyCRM. Після відповіді агенту, бо KeyCRM застосовує зміну
     // із затримкою і запис перевіряється перечитуванням картки
@@ -93,6 +108,9 @@ export async function POST(req: Request) {
         }
       });
     }
+
+    // «Ні» або не додзвонився: дата в картці має лишатись актуальною для повторного дзвінка
+    if (refreshCard) after(() => refreshAfterCall(cardId));
 
     // Потрібне рішення менеджера → Discord
     if (alert) {

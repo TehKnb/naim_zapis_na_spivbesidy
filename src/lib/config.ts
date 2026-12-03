@@ -40,3 +40,9 @@ export const isVoiceAgentPaused = () => process.env.VOICE_AGENT_PAUSED?.trim().t
  * Нові пропозиції на заповнений сеанс не робляться, ручний запис запасу не використовує.
  */
 export const OVERBOOK_SEATS = 2;
+
+/** Ліди в «Передзвонити»: як часто перевіряти дату співбесіди в картках і за скільки до початку сеанс уже не пропонувати. */
+export const CALLBACK_REFRESH_MINUTES = 5;
+export const CALLBACK_MIN_LEAD_MINUTES = 120;
+/** Якщо дату в картці замінено менше ніж за стільки хвилин до «так», невідомо, який час назвав агент → вирішує менеджер. */
+export const DATE_CHANGE_GRACE_MINUTES = 15;

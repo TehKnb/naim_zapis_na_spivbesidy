@@ -70,10 +70,10 @@ async function keycrm<T>(method: 'GET' | 'PUT', path: string, body?: unknown): P
   return json as T;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Ліди в одному статусі (до CANDIDATES_MAX_PAGES сторінок по 50). */
-async function fetchStatusCards(statusId: number): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
+export async function fetchStatusCards(statusId: number): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
   const page = (n: number) =>
     keycrm<CardsPage>('GET', `/pipelines/cards?${new URLSearchParams({
       'filter[status_id]': String(statusId),
@@ -198,3 +198,8 @@ export function interviewIso(v: unknown): string | null {
   if (!d.isValid) d = DateTime.fromSQL(s, { zone: 'utc' });
   return d.isValid ? d.toUTC().toISO() : null;
 }
+
+/** Дата співбесіди з картки (ISO UTC); null — порожня або не розпізнана. */
+export const cardInterviewIso = (c: KeycrmCard) => interviewIso(cardField(c, INTERVIEW_FIELD_UUID));
+/** Той самий час з точністю до хвилини (секунди в полях KeyCRM бувають довільні). */
+export const sameMinute = (a: string | Date, b: string | Date) => Math.floor(new Date(a).getTime() / 60_000) === Math.floor(new Date(b).getTime() / 60_000);
