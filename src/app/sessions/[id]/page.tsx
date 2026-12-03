@@ -9,7 +9,7 @@ import { PipelineName } from '@/components/pipeline-filter';
 import { ResponsibleAvatar, sessionResponsibles } from '@/components/responsibles';
 import { PipelineStripe } from '@/components/session-card';
 import { useSessionForm } from '@/components/session-form';
-import { Button, Card, EmptyState, ErrorState, Modal, Pill, ProgressBar, Skeleton, StatusBadge } from '@/components/ui';
+import { Button, Card, EmptyState, ErrorState, Modal, Pill, ProgressBar, Skeleton, StatusBadge, cx } from '@/components/ui';
 import { useCloseSession, useRemoveParticipant, useSession } from '@/hooks/use-sessions';
 import { ClientApiError } from '@/lib/api-client';
 import { fillPercent, LAST_SESSIONS_URL_KEY, pluralCandidates } from '@/lib/session-utils';
@@ -93,7 +93,7 @@ function CloseDialog({ session, onClose }: { session: Session; onClose: () => vo
         <Button variant="danger" onClick={confirm} loading={close.isPending} data-autofocus>Закрити співбесіду</Button>
       </>}>
       <div className="space-y-3 text-sm text-ink-muted">
-        <p>Після закриття співбесіда отримає статус «Закрита», і автоматизація більше не записуватиме на неї нових кандидатів.</p>
+        <p>Після закриття співбесіда отримає статус «Закрита», і автоматизація більше не пропонуватиме її новим кандидатам. Якщо хтось, кому цей час уже запропонували, погодиться, його не буде записано, а в Discord прийде сповіщення.</p>
         {session.currentCount > 0 && (
           <div className="flex gap-2.5 rounded-lg border border-warning/30 bg-warning-50 px-3 py-2.5 text-warning-700" role="alert">
             <AlertTriangle className="mt-0.5 h-4 w-4 flex-none" />
@@ -173,7 +173,7 @@ function RemoveDialog({ session, participant, onClose }: { session: Session; par
 
 function ParticipantsTable({ session, participants, onRemove }: { session: Session; participants: Participant[]; onRemove: (p: Participant) => void }) {
   if (participants.length === 0) {
-    return <EmptyState icon={<Users className="h-5 w-5" />} title="Ще немає кандидатів" description="Кандидати з'являться тут, щойно автоматизація запише їх на цю співбесіду, або додайте ліда вручну кнопкою «Додати кандидата»." />;
+    return <EmptyState icon={<Users className="h-5 w-5" />} title="Ще немає кандидатів" description="Кандидати з'являться тут, щойно погодяться на цей час у розмові з голосовим агентом, або додайте ліда вручну кнопкою «Додати кандидата»." />;
   }
   return (
     <>
@@ -280,12 +280,12 @@ export default function SessionDetailsPage({ params }: { params: Promise<{ id: s
               </div>
             </div>
 
-            <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <div className={cx('mt-6 grid grid-cols-2 gap-3 md:grid-cols-3', data.session.reservedCount ? 'xl:grid-cols-6' : 'xl:grid-cols-5')}>
               <Metric icon={CalendarDays} label="Дата" tone="bg-primary-50" value={<span className="text-base">{formatWeekday(data.session.startDate)}, {formatDate(data.session.startDate)}</span>} />
               <Metric icon={Clock} label="Час" tone="bg-primary-50" value={formatTime(data.session.startDate)} />
               <Metric label="Максимум учасників" tone="bg-violet-50" value={data.session.maxParticipants} />
               <Metric label="Підтверджено" tone="bg-success-50" value={data.session.confirmedCount ?? data.session.currentCount} />
-              <Metric label="Бронь (чекає підтвердження)" tone="bg-primary-50" value={data.session.reservedCount ?? 0} />
+              {!!data.session.reservedCount && <Metric label="Бронь (чекає підтвердження)" tone="bg-primary-50" value={data.session.reservedCount} />}
               <Metric label="Вільні місця" tone="bg-warning-50" value={data.session.availableSeats} />
             </div>
             <div className="mt-5">

@@ -107,7 +107,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Дані беремо з webhook як є, без перетворень.\n// Перевіряємо лише, що заповнені поля, потрібні для подальшої роботи.\nconst body = $('KeyCRM Webhook').first().json.body || {};\nconst str = (v) => (v === null || v === undefined) ? '' : String(v);\nconst ctx = {\n  cardId: str(body.id),             // ID картки KeyCRM -> keycrm_id у Data Table і PUT /pipelines/cards/{id}\n  name: str(body.contact_name),     // -> Name\n  phone: str(body.contact_phone),   // -> Phone (у форматі, як прийшов із KeyCRM)\n  title: str(body.title),\n  pipeline: str(body.pipeline).trim(), // назва воронки -> пошук сесій цієї воронки (pipeline_name)\n  triedSessionIds: [],\n  attempt: 0,\n  reason: '',\n};\nconst missing = [];\nif (!ctx.cardId.trim()) missing.push('id');\nif (!ctx.name.trim()) missing.push('contact_name');\nif (!ctx.phone.trim()) missing.push('contact_phone');\nif (!ctx.pipeline) missing.push('pipeline');\nctx.valid = missing.length === 0;\nif (!ctx.valid) ctx.reason = \"У webhook не заповнені обов'язкові поля: \" + missing.join(', ');\nreturn [{ json: ctx }];\n"
+        "jsCode": "// Дані беремо з webhook як є, без перетворень.\n// Перевіряємо лише, що заповнені поля, потрібні для подальшої роботи.\nconst body = $('KeyCRM Webhook').first().json.body || {};\nconst str = (v) => (v === null || v === undefined) ? '' : String(v);\nconst ctx = {\n  cardId: str(body.id).trim(),         // ID картки KeyCRM\n  name: str(body.contact_name),\n  phone: str(body.contact_phone),      // у форматі, як прийшов із KeyCRM\n  title: str(body.title),\n  pipeline: str(body.pipeline).trim(), // назва воронки -> пошук сесій цієї воронки (pipeline_name)\n  reason: '',\n};\nconst missing = [];\nif (!ctx.cardId) missing.push('id');\nif (!ctx.name.trim()) missing.push('contact_name');\nif (!ctx.phone.trim()) missing.push('contact_phone');\nif (!ctx.pipeline) missing.push('pipeline');\nctx.valid = missing.length === 0;\nif (!ctx.valid) ctx.reason = \"У webhook не заповнені обов'язкові поля: \" + missing.join(', ');\nreturn [{ json: ctx }];\n"
       },
       "id": "bf477963-8111-4d48-a8a7-3de7610272ca",
       "name": "Перевірка полів webhook",
@@ -157,736 +157,15 @@
     },
     {
       "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT p.id, p.keycrm_id, p.name, p.phone, p.session_id, p.registration_status, p.keycrm_sync, p.sync_error, to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\", to_char(s.start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"sessionStart\"\nFROM interview_participants p\nLEFT JOIN interview_sessions s USING (session_id)\nWHERE p.keycrm_id = $1\nORDER BY p.id",
-        "options": {
-          "queryReplacement": "={{ [$json.cardId] }}"
-        }
-      },
-      "id": "01c1bbf5-7058-44e8-ba36-2e01ffd63d36",
-      "name": "БД: пошук учасника за KeyCRM ID",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        -1552,
-        640
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// Рядки Data Table: { id (автоінкремент), createdAt, updatedAt, ...колонки }. Порожній результат = [{}].\nconst rows = (items) => items.map((i) => i.json).filter((j) => j && j.id !== undefined && j.id !== null);\nconst cfg = $('Конфіг').first().json;\nconst ctx = { ...$('Перевірка полів webhook').first().json };\nconst recs = rows($input.all()).sort((a, b) => a.id - b.id);\n// Бронь на сеанс, що вже почався, — завершена: вона не заважає новому бронюванню\nconst isPast = (r) => !!r.sessionStart && new Date(r.sessionStart).getTime() <= Date.now();\nconst active = recs.filter((r) => r.registration_status !== 'Cancelled' && !isPast(r));\n\nif (active.length === 0) {\n  // Немає активної броні: новий кандидат, попередню бронь знято (відмова голосовому агенту, перезапис)\n  // або всі броні на сеанси, що вже минули, — лід знову у «Відібрано», тож бронюємо заново\n  ctx.decision = 'book';\n  if (recs.length > 0) ctx.reason = 'Повторне бронювання: попередні записи скасовані або на минулі сеанси (' + recs.map((r) => r.id).join(', ') + ')';\n  return [{ json: ctx }];\n}\n\nconst mine = active[0];\nconst sync = mine.keycrm_sync || '';\nconst sessionId = mine.session_id || '';\nconst ageMin = (Date.now() - new Date(mine.createdAt).getTime()) / 60000;\nctx.participantId = mine.id;\nctx.sessionId = sessionId;\n\nif (sync === 'Synced') {\n  ctx.decision = 'skip'; ctx.reason = 'Кандидат уже заброньований, картку KeyCRM оновлено раніше';\n} else if (!sessionId) {\n  ctx.decision = 'manual'; ctx.reason = \"Запис учасника без прив'язаної сесії\";\n} else if (sync !== 'Failed' && ageMin < Number(cfg.PENDING_GRACE_MINUTES)) {\n  ctx.decision = 'skip'; ctx.reason = 'Бронювання щойно створене іншим запуском (повторний webhook)';\n} else {\n  ctx.decision = 'verify';  // бронювання є, KeyCRM не оновлено -> підтверджуємо місце і повторюємо оновлення\n}\nreturn [{ json: ctx }];\n"
-      },
-      "id": "33092649-5e4e-4fe3-8654-96eae97ec952",
-      "name": "Перевірка дублів",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        -1328,
-        640
-      ],
-      "notesInFlow": true,
-      "notes": "Дублі / повторні webhook / повтор оновлення KeyCRM"
-    },
-    {
-      "parameters": {
-        "rules": {
-          "values": [
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "48a132cd-6f43-5464-b015-2175d275967a",
-                    "leftValue": "={{ $json.decision }}",
-                    "rightValue": "book",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "book"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "53ec76c9-ed39-563d-82db-5b43cb5b380d",
-                    "leftValue": "={{ $json.decision }}",
-                    "rightValue": "verify",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "verify"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "57a5d92e-d8dd-50a3-ade8-125b987fa030",
-                    "leftValue": "={{ $json.decision }}",
-                    "rightValue": "manual",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "manual"
-            }
-          ]
-        },
-        "options": {
-          "fallbackOutput": "extra",
-          "renameFallbackOutput": "інше"
-        }
-      },
-      "id": "497fc661-2216-4232-a168-384c2c0513b8",
-      "name": "Що робити далі",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 3.2,
-      "position": [
-        -1104,
-        640
-      ]
-    },
-    {
-      "parameters": {
-        "jsCode": "const ctx = { ...$input.first().json };\n// Сесія без вільних місць не витрачає спробу (як і раніше, коли такі сесії відсіював фільтр Airtable).\nif (ctx.skipAttemptCount) ctx.skipAttemptCount = false;\nelse ctx.attempt = (ctx.attempt || 0) + 1;\nctx.triedSessionIds = ctx.triedSessionIds || [];\nctx.participantId = null;\nctx.sessionId = null;\nreturn { json: ctx };\n"
-      },
-      "id": "6ce184e1-9d61-4c45-a5ee-148cb9b5ab1e",
-      "name": "Спроба бронювання",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        -880,
-        288
-      ],
-      "notesInFlow": true,
-      "notes": "Точка входу циклу (повтор після втрати гонки)"
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT id, session_id, session_name, to_char(start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"start_date\", max_participants, status, pipeline_id, pipeline_name, array_to_string(responsible_ids, ',') AS responsible_ids, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\"\nFROM interview_sessions\nWHERE status = 'Open' AND start_date > now() AND pipeline_name = $1\nORDER BY start_date, id",
-        "options": {
-          "queryReplacement": "={{ [$json.pipeline] }}"
-        }
-      },
-      "id": "67912221-d6e7-4793-ad52-39c91e7ab376",
-      "name": "БД: відкриті майбутні сесії",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        -672,
-        288
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "notes": "Воронка кандидата, status=Open, start_date у майбутньому; вільні місця рахуються далі",
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// Рядки Data Table: { id (автоінкремент), createdAt, updatedAt, ...колонки }. Порожній результат = [{}].\nconst rows = (items) => items.map((i) => i.json).filter((j) => j && j.id !== undefined && j.id !== null);\nconst cfg = $('Конфіг').first().json;\nconst ctx = { ...$('Спроба бронювання').first().json };\nconst minStart = Date.now() + Number(cfg.MIN_LEAD_MINUTES || 0) * 60000;\nconst list = rows($input.all())\n  .filter((r) => r.session_id && r.start_date && new Date(r.start_date).getTime() > minStart)\n  .filter((r) => !ctx.triedSessionIds.includes(r.session_id))\n  .sort((a, b) => new Date(a.start_date) - new Date(b.start_date) || a.id - b.id);\n\nif (ctx.attempt > Number(cfg.MAX_BOOKING_ATTEMPTS) || list.length === 0) {\n  ctx.sessionFound = false;\n  ctx.reason = list.length === 0\n    ? `Немає відкритих майбутніх сесій з вільними місцями у воронці «${ctx.pipeline}»`\n    : `Вичерпано спроби бронювання (${cfg.MAX_BOOKING_ATTEMPTS}) — місця розібрали паралельні запити`;\n} else {\n  ctx.sessionFound = true;\n  ctx.sessionId = list[0].session_id;\n}\nreturn { json: ctx };\n"
-      },
-      "id": "c21b8292-49ce-4c52-8f2c-86c88a21defe",
-      "name": "Вибір найближчої сесії",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        -448,
-        288
-      ]
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "6d13cc50-1eca-5e27-a3ca-127d42ba6d32",
-              "leftValue": "={{ $json.sessionFound }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "looseTypeValidation": true,
-        "options": {}
-      },
-      "id": "ce7925ca-b9fa-48dc-bbf6-ff5c20e77c30",
-      "name": "Є вільна сесія?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        -224,
-        288
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT id, session_id, session_name, to_char(start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"start_date\", max_participants, status, pipeline_id, pipeline_name, array_to_string(responsible_ids, ',') AS responsible_ids, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\"\nFROM interview_sessions\nWHERE session_id = $1\nLIMIT 1",
-        "options": {
-          "queryReplacement": "={{ [$json.sessionId] }}"
-        }
-      },
-      "id": "7e356a97-845a-4a24-ad17-728ec3e906d0",
-      "name": "БД: повторна перевірка сесії",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        0,
-        160
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT id, keycrm_id, name, phone, session_id, registration_status, keycrm_sync, sync_error, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\"\nFROM interview_participants\nWHERE session_id = $1 AND registration_status <> 'Cancelled'\nORDER BY id",
-        "options": {
-          "queryReplacement": "={{ [$('Вибір найближчої сесії').first().json.sessionId] }}"
-        }
-      },
-      "id": "2442c456-f50f-43da-89ac-71602a5bfed8",
-      "name": "БД: активні учасники сесії",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        96,
-        0
-      ],
-      "alwaysOutputData": true,
-      "executeOnce": true,
-      "retryOnFail": true,
-      "notes": "Current Count = активні (не Cancelled) записи сесії",
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// Рядки Data Table: { id (автоінкремент), createdAt, updatedAt, ...колонки }. Порожній результат = [{}].\nconst rows = (items) => items.map((i) => i.json).filter((j) => j && j.id !== undefined && j.id !== null);\nconst cfg = $('Конфіг').first().json;\nconst ctx = { ...$('Вибір найближчої сесії').first().json };\nconst s = rows($('БД: повторна перевірка сесії').all())[0] || {};\nconst count = rows($input.all()).length;\nconst max = Number(s.max_participants) > 0 ? Number(s.max_participants) : Number(cfg.DEFAULT_MAX_PARTICIPANTS);\nconst available = Math.max(0, max - count);                                   // Available Seats = MAX(0, Max - Current)\nconst ok = s.status === 'Open' && s.pipeline_name === ctx.pipeline && available > 0 && s.start_date && new Date(s.start_date).getTime() > Date.now();\nctx.seatOk = !!ok;\nif (!ok) {\n  ctx.triedSessionIds = [...ctx.triedSessionIds, ctx.sessionId];\n  ctx.skipAttemptCount = available === 0 && s.status === 'Open';             // сесія без місць — не спроба бронювання\n}\nreturn { json: ctx };\n"
-      },
-      "id": "401a57ac-e42c-4290-aaec-068e46ba24bc",
-      "name": "Місце ще вільне?",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        208,
-        160
-      ],
-      "notesInFlow": true,
-      "notes": "Повторна перевірка безпосередньо перед створенням"
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "85c5e55f-1dbd-574b-a8b2-f503c042c2dc",
-              "leftValue": "={{ $json.seatOk }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "looseTypeValidation": true,
-        "options": {}
-      },
-      "id": "86ed8497-608e-4b72-955a-c27dcea9c331",
-      "name": "Місце доступне?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        432,
-        160
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "INSERT INTO interview_participants (keycrm_id, name, phone, session_id, registration_status, keycrm_sync, sync_error)\nVALUES ($1, $2, $3, $4, 'Reserved', 'Pending', '')\nRETURNING id, keycrm_id, name, phone, session_id, registration_status, keycrm_sync, sync_error, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\"",
-        "options": {
-          "queryReplacement": "={{ [$json.cardId, $json.name, $json.phone, $json.sessionId] }}"
-        }
-      },
-      "id": "bf143811-3969-4640-9b84-7a9f9dd77ca2",
-      "name": "БД: створити учасника (Reserved)",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        656,
-        144
-      ],
-      "notes": "Без автоповтору: повтор після таймауту міг би створити дубль",
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "const ctx = { ...$('Місце ще вільне?').first().json };\nconst rec = $input.first().json;\nctx.participantId = rec.id;\nctx.createdTime = rec.createdAt;\nreturn { json: ctx };\n"
-      },
-      "id": "2a0d3126-e4c6-4834-bebd-dec630814520",
-      "name": "Запам'ятати ID учасника",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        880,
-        144
-      ]
-    },
-    {
-      "parameters": {
-        "amount": "={{ $('Конфіг').first().json.SETTLE_SECONDS }}"
-      },
-      "id": "63772ae2-41a1-4523-b14a-4d083d80cb9b",
-      "name": "Пауза перед перевіркою гонки",
-      "type": "n8n-nodes-base.wait",
-      "typeVersion": 1.1,
-      "position": [
-        1088,
-        624
-      ],
-      "webhookId": "53169772-9ca6-5481-945f-c1631d89c1bf",
-      "notesInFlow": true,
-      "notes": "Дає паралельним вставкам завершитися перед перевіркою черги"
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT p.id, p.keycrm_id, p.name, p.phone, p.session_id, p.registration_status, p.keycrm_sync, p.sync_error, to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\", to_char(s.start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"sessionStart\"\nFROM interview_participants p\nLEFT JOIN interview_sessions s USING (session_id)\nWHERE p.keycrm_id = $1\nORDER BY p.id",
-        "options": {
-          "queryReplacement": "={{ [$json.cardId] }}"
-        }
-      },
-      "id": "713c5a93-4c3b-4ba3-8075-85ea0a8e2a4d",
-      "name": "БД: усі записи з цим KeyCRM ID",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        1312,
-        624
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// Рядки Data Table: { id (автоінкремент), createdAt, updatedAt, ...колонки }. Порожній результат = [{}].\nconst rows = (items) => items.map((i) => i.json).filter((j) => j && j.id !== undefined && j.id !== null);\nconst ctx = { ...$('Пауза перед перевіркою гонки').first().json };\n// Броні на сеанси, що вже минули, не враховуємо (інакше новий запис здавався б дублем старого)\nconst isPast = (r) => !!r.sessionStart && new Date(r.sessionStart).getTime() <= Date.now();\nconst active = rows($input.all())\n  .filter((r) => r.registration_status !== 'Cancelled' && (r.id === ctx.participantId || !isPast(r))).sort((a, b) => a.id - b.id);\nconst mine = active.find((r) => r.id === ctx.participantId);\nif (!mine) {\n  ctx.dedup = 'gone';\n  ctx.reason = 'Запис учасника вже видалено іншим запуском';\n} else if (active[0].id !== ctx.participantId) {\n  ctx.dedup = 'duplicate';\n  ctx.reason = `Дубль: основний запис ${active[0].id}`;\n} else {\n  ctx.dedup = 'primary';\n  ctx.sessionId = mine.session_id || ctx.sessionId;\n}\nreturn { json: ctx };\n"
-      },
-      "id": "38814d89-72e4-4177-b446-c1681d2a31df",
-      "name": "Дедуплікація",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1536,
-        624
-      ],
-      "notesInFlow": true,
-      "notes": "Один KeyCRM ID = один активний запис (перемагає найраніший)"
-    },
-    {
-      "parameters": {
-        "rules": {
-          "values": [
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "cf17a208-37be-56eb-a24c-4def608068fc",
-                    "leftValue": "={{ $json.dedup }}",
-                    "rightValue": "primary",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "primary"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "84916c6f-d651-5448-8def-ff95063fc4bc",
-                    "leftValue": "={{ $json.dedup }}",
-                    "rightValue": "duplicate",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "duplicate"
-            }
-          ]
-        },
-        "options": {
-          "fallbackOutput": "extra",
-          "renameFallbackOutput": "інше"
-        }
-      },
-      "id": "f4c48496-3533-46f9-9c67-f211a5206153",
-      "name": "Результат дедуплікації",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 3.2,
-      "position": [
-        1760,
-        624
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "DELETE FROM interview_participants\nWHERE id = $1\nRETURNING id",
-        "options": {
-          "queryReplacement": "={{ [$json.participantId] }}"
-        }
-      },
-      "id": "2ed60920-35c5-4508-9608-a9130dd2222c",
-      "name": "БД: видалити дубль",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        1968,
-        864
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT id, session_id, session_name, to_char(start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"start_date\", max_participants, status, pipeline_id, pipeline_name, array_to_string(responsible_ids, ',') AS responsible_ids, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\"\nFROM interview_sessions\nWHERE session_id = $1\nLIMIT 1",
-        "options": {
-          "queryReplacement": "={{ [$json.sessionId] }}"
-        }
-      },
-      "id": "21fee00c-e8b3-464c-80de-6cbb8fe3e2fb",
-      "name": "БД: сесія (актуальний стан)",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        1968,
-        608
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// Рядки Data Table: { id (автоінкремент), createdAt, updatedAt, ...колонки }. Порожній результат = [{}].\nconst rows = (items) => items.map((i) => i.json).filter((j) => j && j.id !== undefined && j.id !== null);\nconst cfg = $('Конфіг').first().json;\nconst ctx = { ...$('Дедуплікація').first().json };\nconst s = rows($input.all())[0];\nctx.session = s ? {\n  id: s.session_id,\n  name: s.session_name || '',\n  start: s.start_date || null,\n  max: Number(s.max_participants) > 0 ? Number(s.max_participants) : Number(cfg.DEFAULT_MAX_PARTICIPANTS),\n  status: s.status || '',\n} : { id: ctx.sessionId, name: '', start: null, max: 0, status: 'Missing' };\nreturn { json: ctx };\n"
-      },
-      "id": "8707fd1e-5a45-4700-9a6f-735c73da0681",
-      "name": "Дані сесії",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        2192,
-        608
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT id, keycrm_id, name, phone, session_id, registration_status, keycrm_sync, sync_error, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"createdAt\", to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"updatedAt\"\nFROM interview_participants\nWHERE session_id = $1\nORDER BY id",
-        "options": {
-          "queryReplacement": "={{ [$json.session.id] }}"
-        }
-      },
-      "id": "7ced9ae8-b402-47a0-8287-347f57cc4034",
-      "name": "БД: учасники сесії",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        2416,
-        608
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// Рядки Data Table: { id (автоінкремент), createdAt, updatedAt, ...колонки }. Порожній результат = [{}].\nconst rows = (items) => items.map((i) => i.json).filter((j) => j && j.id !== undefined && j.id !== null);\nconst ctx = { ...$('Дані сесії').first().json };\nconst active = rows($input.all())\n  .filter((r) => r.registration_status !== 'Cancelled')\n  .filter((r) => r.session_id === ctx.session.id)\n  .sort((a, b) => a.id - b.id);\nconst rank = active.findIndex((r) => r.id === ctx.participantId) + 1;\nconst startOk = ctx.session.start && new Date(ctx.session.start).getTime() > Date.now();\nctx.rank = rank;\nctx.activeCount = active.length;\nctx.seatConfirmed = rank > 0 && rank <= ctx.session.max && startOk && ctx.session.status !== 'Closed';\nctx.sessionNowFull = ctx.seatConfirmed && active.length >= ctx.session.max && ctx.session.status === 'Open';\nif (!ctx.seatConfirmed) {\n  ctx.reason = `Місце не підтверджено: позиція ${rank} при ліміті ${ctx.session.max}` + (startOk ? '' : ' (сесія вже почалась)');\n  ctx.triedSessionIds = [...(ctx.triedSessionIds || []), ctx.session.id];\n}\nreturn { json: ctx };\n"
-      },
-      "id": "67669f73-3eaa-49a4-bf60-18b3ebe1d427",
-      "name": "Ранжування: місце моє?",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        2640,
-        608
-      ],
-      "notesInFlow": true,
-      "notes": "Місце отримують перші N за id (порядок вставки) → без переповнення при гонці"
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "aeb432bd-0e26-5b0a-8da9-67a7730d89a9",
-              "leftValue": "={{ $json.seatConfirmed }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "looseTypeValidation": true,
-        "options": {}
-      },
-      "id": "b5e9795b-8925-4bca-9055-0d5430abdbb3",
-      "name": "Місце підтверджено?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        2848,
-        608
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "DELETE FROM interview_participants\nWHERE id = $1\nRETURNING id",
-        "options": {
-          "queryReplacement": "={{ [$json.participantId] }}"
-        }
-      },
-      "id": "f6749953-02ec-4d9c-ae2a-69f3d97b5dfe",
-      "name": "БД: зняти бронювання (місце втрачено)",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        3072,
-        832
-      ],
-      "alwaysOutputData": true,
-      "retryOnFail": true,
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "const ctx = { ...$('Ранжування: місце моє?').first().json };\nreturn { json: ctx };\n"
-      },
-      "id": "9311c620-d063-44b9-8c72-4903549a6463",
-      "name": "Повернути контекст у цикл",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        3296,
-        832
-      ]
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "05b68ece-49ea-5d00-9b80-2b7e1f203d40",
-              "leftValue": "={{ $json.sessionNowFull }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "looseTypeValidation": true,
-        "options": {}
-      },
-      "id": "9e870117-71bc-4311-aa65-52de3cf6b7ba",
-      "name": "Сесію заповнено?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        3072,
-        368
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "UPDATE interview_sessions\nSET status = 'Full'\nWHERE session_id = $1\nRETURNING session_id, status",
-        "options": {
-          "queryReplacement": "={{ [$json.session.id] }}"
-        }
-      },
-      "id": "89240552-6a67-464b-8e03-beaa687852f7",
-      "name": "БД: сесія → Full",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.6,
-      "position": [
-        3296,
-        352
-      ],
-      "onError": "continueRegularOutput",
-      "retryOnFail": true,
-      "notes": "Необов'язково: якщо не вдалося, бронювання все одно дійсне",
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_POSTGRES_CRED",
-          "name": "Postgres (Interview DB)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "const cfg = $('Конфіг').first().json;\nconst ctx = { ...$input.first().json };\nconst start = DateTime.fromISO(ctx.session.start, { zone: 'utc' });\nif (!start.isValid) throw new Error('Некоректна Start Date сесії: ' + ctx.session.start);\nconst local = start.setZone(cfg.TIMEZONE);\nconst type = String(cfg.INTERVIEW_FIELD_TYPE || 'datetime').toLowerCase();\nlet value;\nif (type === 'datetime') value = start.toUTC().toFormat(\"yyyy-LL-dd'T'HH:mm:ss.SSS'000Z'\"); // ISO 8601 UTC, як у документації KeyCRM\nelse if (type === 'date') value = local.toFormat('yyyy-LL-dd');\nelse value = local.toFormat('dd.LL.yyyy HH:mm');                                            // текстове поле: київський час\nctx.interviewKyiv = local.toFormat('dd.LL.yyyy HH:mm') + ' (' + cfg.TIMEZONE + ')';\n// Лише поле співбесіди; статус картки не змінюємо (кандидат лишається у «Відібрано»)\nctx.keycrmBody = {\n  custom_fields: [{ uuid: cfg.INTERVIEW_FIELD_UUID, value }],\n};\nreturn { json: ctx };\n"
+        "jsCode": "const cfg = $('Конфіг').first().json;\nconst ctx = { ...$input.first().json };\nconst start = DateTime.fromISO(ctx.start, { zone: 'utc' });\nif (!start.isValid) throw new Error('Некоректний час сеансу: ' + ctx.start);\nconst local = start.setZone(cfg.TIMEZONE);\nconst type = String(cfg.INTERVIEW_FIELD_TYPE || 'datetime').toLowerCase();\nlet value;\nif (type === 'datetime') value = start.toUTC().toFormat(\"yyyy-LL-dd'T'HH:mm:ss.SSS'000Z'\"); // ISO 8601 UTC, як у документації KeyCRM\nelse if (type === 'date') value = local.toFormat('yyyy-LL-dd');\nelse value = local.toFormat('dd.LL.yyyy HH:mm');                                            // текстове поле: київський час\nctx.interviewKyiv = local.toFormat('dd.LL.yyyy HH:mm') + ' (' + cfg.TIMEZONE + ')';\n// Лише поле співбесіди; статус картки не змінюємо (кандидат лишається у «Відібрано»)\nctx.keycrmBody = { custom_fields: [{ uuid: cfg.INTERVIEW_FIELD_UUID, value }] };\nreturn [{ json: ctx }];\n"
       },
       "id": "b4353552-bb21-4ad7-83e9-fcce1dd96d7e",
       "name": "Дані для KeyCRM",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3072,
-        592
+        -1088,
+        480
       ],
       "notesInFlow": true,
       "notes": "UTC → формат поля LD_1027; київський час для людей"
@@ -918,8 +197,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3296,
-        592
+        -864,
+        480
       ],
       "retryOnFail": true,
       "maxTries": 3,
@@ -935,9 +214,9 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE interview_participants\nSET keycrm_sync = 'Synced', sync_error = ''\nWHERE id = $1\nRETURNING id, keycrm_sync",
+        "query": "UPDATE interview_offers\nSET keycrm_sync = 'Synced', sync_error = ''\nWHERE id = $1 AND status = 'Pending'\nRETURNING id, keycrm_sync",
         "options": {
-          "queryReplacement": "={{ [$('Дані для KeyCRM').first().json.participantId] }}"
+          "queryReplacement": "={{ [$('Дані для KeyCRM').first().json.offerId] }}"
         }
       },
       "id": "0f234bf2-a6a2-46cc-9866-f30a172e5e06",
@@ -945,8 +224,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
       "position": [
-        3520,
-        560
+        -640,
+        400
       ],
       "retryOnFail": true,
       "credentials": {
@@ -959,12 +238,12 @@
     {
       "parameters": {},
       "id": "c10c3468-e6c8-48cb-a013-2814c438a500",
-      "name": "Готово: заброньовано і синхронізовано",
+      "name": "Готово: час запропоновано",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        3728,
-        544
+        -416,
+        400
       ]
     },
     {
@@ -976,16 +255,16 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3520,
-        784
+        -640,
+        576
       ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE interview_participants\nSET keycrm_sync = 'Failed', sync_error = $2\nWHERE id = $1\nRETURNING id, keycrm_sync",
+        "query": "UPDATE interview_offers\nSET keycrm_sync = 'Failed', sync_error = $2\nWHERE id = $1 AND status = 'Pending'\nRETURNING id, keycrm_sync",
         "options": {
-          "queryReplacement": "={{ [$json.participantId, $json.errorText] }}"
+          "queryReplacement": "={{ [$json.offerId, $json.errorText] }}"
         }
       },
       "id": "85dd0bde-e170-46d9-8db6-6f8a7ed0249d",
@@ -993,8 +272,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
       "position": [
-        3728,
-        784
+        -416,
+        576
       ],
       "alwaysOutputData": true,
       "onError": "continueRegularOutput",
@@ -1008,15 +287,15 @@
     },
     {
       "parameters": {
-        "errorMessage": "={{ 'KeyCRM картку ' + $('Текст помилки KeyCRM').first().json.cardId + ' не оновлено. Бронювання збережено (KeyCRM Sync=Failed). Для повтору виведіть картку зі статусу «Відібрано» і поверніть назад. ' + $('Текст помилки KeyCRM').first().json.errorText }}"
+        "errorMessage": "={{ 'KeyCRM картку ' + $('Текст помилки KeyCRM').first().json.cardId + ' не оновлено: запропонований час у неї не записано. Для повтору виведіть картку зі статусу «Відібрано» і поверніть назад. ' + $('Текст помилки KeyCRM').first().json.errorText }}"
       },
       "id": "80ff02e5-4221-4842-9530-b769084e82f3",
       "name": "Помилка: KeyCRM не оновлено",
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        3952,
-        784
+        -192,
+        576
       ]
     },
     {
@@ -1051,41 +330,6 @@
       "typeVersion": 3.4,
       "position": [
         -1552,
-        864
-      ]
-    },
-    {
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "6f68e961-9688-5902-a3a7-625be44a466e",
-              "name": "alertType",
-              "value": "manual_review",
-              "type": "string"
-            },
-            {
-              "id": "e4b2d2c9-4833-5192-971b-b9c44f0bc711",
-              "name": "alertText",
-              "value": "={{ 'Картка ' + $json.cardId + ': ' + $json.reason }}",
-              "type": "string"
-            },
-            {
-              "id": "8a494f86-8979-5c1c-84e6-08eaf72b30cc",
-              "name": "cardId",
-              "value": "={{ $json.cardId }}",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      },
-      "id": "75ebca9c-eec0-470d-82e5-6c862a253b1a",
-      "name": "Алерт: потрібна ручна перевірка",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        -880,
         880
       ]
     },
@@ -1102,7 +346,7 @@
             {
               "id": "b3925d76-3593-5a87-94ce-c269d1acd103",
               "name": "alertText",
-              "value": "={{ 'Картка ' + $json.cardId + ' (' + $json.name + '): ' + $json.reason + '. Бронювання не створено, KeyCRM не змінено.' }}",
+              "value": "={{ 'Картка ' + $json.cardId + ' (' + $json.name + '): ' + $json.reason + '. Час не запропоновано, KeyCRM не змінено.' }}",
               "type": "string"
             },
             {
@@ -1120,13 +364,13 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        0,
-        448
+        -1088,
+        720
       ]
     },
     {
       "parameters": {
-        "content": "## KeyCRM → PostgreSQL: бронювання групової співбесіди\nТаблиці: **interview_sessions** і **interview_participants** (PostgreSQL на Railway, credential Postgres у вузлах «БД: …»). Ті самі дані показує адмінпанель.\n1. **Webhook** KeyCRM (перехід у «Відібрано» у будь-якій воронці найму 1 етапу — налаштовано на боці KeyCRM) → відповідь 200 одразу.\n2. **Перевірка полів**: `id`, `contact_name`, `contact_phone`, `pipeline` не порожні. Дані — як прийшли, без перетворень.\n3. **Перевірка дублів** в interview_participants за `keycrm_id`. Лід лише зі скасованими записами або бронями на сеанси, що вже минули, бронюється заново.\n4. Найближча сесія **цієї воронки** (`pipeline_name` = поле `pipeline` з webhook), `status=Open`, у майбутньому → вільні місця = max_participants − активні (не Cancelled) учасники → запис `Reserved / Pending`.\n5. Пауза → прибрати дубль → **черга за id** (перші N з ліміту отримують місце, решта знімає бронь і пробує наступну сесію).\n6. **PUT картки** KeyCRM: лише поле `LD_1027` (статус не змінюється) → `keycrm_sync=Synced`. Помилка → `Failed` + текст у `sync_error`.\n\nЗапис `Reserved` — це **бронь**: кандидат ще не підтвердив час. Результат дзвінка голосовий агент надсилає на webhook адмінпанелі `/api/webhooks/voice-agent`: так → `Confirmed`; ні → `Cancelled`, поле очищається, звільнене місце отримують ліди з пізнішою бронню (ще у «Відібрано»).\n\nНемає сесій → лише сповіщення, база і KeyCRM не змінюються.\n**Повтор оновлення KeyCRM**: виведіть картку зі статусу «Відібрано» і поверніть назад — workflow знайде наявне бронювання і лише оновить картку.\n",
+        "content": "## KeyCRM → PostgreSQL: пропозиція часу групової співбесіди (без броней)\nТаблиці: **interview_sessions**, **interview_offers**, **interview_participants** (PostgreSQL на Railway). Ті самі дані використовує адмінпанель.\n1. **Webhook** KeyCRM (перехід у «Відібрано» у воронці найму 1 етапу; налаштовано на боці KeyCRM) → відповідь 200 одразу.\n2. **Перевірка полів**: `id`, `contact_name`, `contact_phone`, `pipeline` не порожні.\n3. **БД: запропонувати сеанс** — функція `interview_offer_session` (міграція 004): найближчий сеанс **цієї воронки** (`pipeline_name` = поле `pipeline`), `status=Open`, у майбутньому, записаних менше за ліміт. Запам'ятовує пропозицію в `interview_offers`. Місця вона **не займає** і на платформі не показується.\n4. **PUT картки** KeyCRM: лише поле `LD_1027` (статус не змінюється) → `keycrm_sync=Synced` у пропозиції. Помилка → `Failed` + текст у `sync_error`.\n\nРезультат дзвінка голосовий агент надсилає на webhook адмінпанелі `/api/webhooks/voice-agent`: «так» → лід з'являється в сеансі підтвердженим (до +2 понад ліміт), «ні» або не додзвонився → поле очищається.\n\nНемає сеансів → лише сповіщення, база і KeyCRM не змінюються. Лід уже записаний → пропускаємо.\n**Повтор оновлення KeyCRM**: виведіть картку зі статусу «Відібрано» і поверніть назад.\nУ вузлі «Конфіг» параметри DEFAULT_MAX_PARTICIPANTS, MIN_LEAD_MINUTES, MAX_BOOKING_ATTEMPTS, SETTLE_SECONDS і PENDING_GRACE_MINUTES більше не використовуються.\n",
         "height": 520,
         "width": 900,
         "color": 4
@@ -1146,15 +390,15 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        -880,
-        1136
+        -1088,
+        912
       ],
       "parameters": {
         "method": "POST",
         "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  'ℹ️ **Бронювання: лід пропущено, бо вже оброблений**',\n  '**Причина:** ' + ($json.reason || '—'),\n  '**Пояснення:** у ліда вже є активна бронь, тому нову не створено. База і KeyCRM не змінювалися.',\n  '**Лід:** ' + ($json.name || '—') + ' · ' + ($json.phone || '—'),\n  '**Воронка:** ' + ($json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—') + ($json.participantId ? ' · запис учасника #' + $json.participantId : ''),\n  $json.sessionId ? '**Сеанс:** <' + $('Конфіг').first().json.ADMIN_PANEL_URL + '/sessions/' + encodeURIComponent($json.sessionId) + '>' : '',\n  '**Виконання n8n:** ' + $execution.id\n].filter(s => s).join('\\n').slice(0, 1990) }) }}",
+        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  'ℹ️ **Пропозиція часу: лід пропущено, бо вже оброблений**',\n  '**Причина:** ' + ($json.reason || '—'),\n  '**Пояснення:** нового часу не запропоновано, база і KeyCRM не змінювалися.',\n  '**Лід:** ' + ($json.name || '—') + ' · ' + ($json.phone || '—'),\n  '**Воронка:** ' + ($json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—'),\n  $json.sessionId ? '**Сеанс:** <' + $('Конфіг').first().json.ADMIN_PANEL_URL + '/sessions/' + encodeURIComponent($json.sessionId) + '>' : '',\n  '**Виконання n8n:** ' + $execution.id\n].filter(s => s).join('\\n').slice(0, 1990) }) }}",
         "options": {
           "timeout": 20000
         }
@@ -1170,15 +414,15 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        208,
-        1120
+        -864,
+        720
       ],
       "parameters": {
         "method": "POST",
         "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  ({ missing_fields: '⚠️ **Бронювання: не заповнені поля webhook**', manual_review: '⚠️ **Бронювання: потрібна ручна перевірка**', no_sessions: '⚠️ **Бронювання: немає вільних сесій**' })[$json.alertType] || '⚠️ **Бронювання: сповіщення**',\n  '**Причина:** ' + (String($json.alertText || '').replace(/^Картка [^:]*: /, '') || '—'),\n  '**Що робити:** ' + (({ missing_fields: 'бронювання не створено. Заповніть у картці контакт (ім’я, телефон) і воронку, потім поверніть картку у «Відібрано».', manual_review: 'бронювання не створено. Перевірте записи цього ліда в адмінпанелі.', no_sessions: 'бронювання не створено, KeyCRM не змінено. Створіть сеанс для цієї воронки в адмінпанелі й поверніть картку у «Відібрано».' })[$json.alertType] || 'перевірте лід вручну.'),\n  '**Лід:** ' + ($('Перевірка полів webhook').first().json.name || '—') + ' · ' + ($('Перевірка полів webhook').first().json.phone || '—'),\n  '**Воронка:** ' + ($('Перевірка полів webhook').first().json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—'),\n  '**Виконання n8n:** ' + $execution.id\n].join('\\n').slice(0, 1990) }) }}",
+        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  ({ missing_fields: '⚠️ **Пропозиція часу: не заповнені поля webhook**', no_sessions: '⚠️ **Пропозиція часу: немає вільних сеансів**' })[$json.alertType] || '⚠️ **Пропозиція часу: сповіщення**',\n  '**Причина:** ' + (String($json.alertText || '').replace(/^Картка [^:]*: /, '') || '—'),\n  '**Що робити:** ' + (({ missing_fields: 'час ліду не запропоновано. Заповніть у картці контакт (ім’я, телефон) і воронку, потім поверніть картку у «Відібрано».', no_sessions: 'час ліду не запропоновано, KeyCRM не змінено. Створіть сеанс для цієї воронки в адмінпанелі й поверніть картку у «Відібрано».' })[$json.alertType] || 'перевірте лід вручну.'),\n  '**Лід:** ' + ($('Перевірка полів webhook').first().json.name || '—') + ' · ' + ($('Перевірка полів webhook').first().json.phone || '—'),\n  '**Воронка:** ' + ($('Перевірка полів webhook').first().json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—'),\n  '**Виконання n8n:** ' + $execution.id\n].join('\\n').slice(0, 1990) }) }}",
         "options": {
           "timeout": 20000
         }
@@ -1189,52 +433,97 @@
       "waitBetweenTries": 3000
     },
     {
-      "id": "28f9c6f6-0130-4f35-90b1-ab2c4530d8c3",
-      "name": "Discord: запис видалено іншим запуском",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "id": "ecf2e72e-f72f-4d15-9429-35fc7ea44917",
+      "name": "БД: запропонувати сеанс",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
       "position": [
-        1968,
-        1040
+        -1552,
+        640
       ],
+      "notes": "Функція з міграції 004: вибирає найближчий сеанс воронки з вільними місцями і запам'ятовує пропозицію. Місця не займає. Повторний виклик безпечний",
       "parameters": {
-        "method": "POST",
-        "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  'ℹ️ **Бронювання: зупинено, бо запис видалено іншим запуском**',\n  '**Причина:** ' + ($json.reason || '—'),\n  '**Пояснення:** для цієї картки одночасно прийшло кілька webhook. Інший запуск прибрав цей запис і доводить бронювання до кінця, дій не потрібно.',\n  '**Лід:** ' + ($json.name || '—') + ' · ' + ($json.phone || '—'),\n  '**Воронка:** ' + ($json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($json.cardId || '—') + ($json.participantId ? ' · запис учасника #' + $json.participantId : ''),\n  $json.sessionId ? '**Сеанс:** <' + $('Конфіг').first().json.ADMIN_PANEL_URL + '/sessions/' + encodeURIComponent($json.sessionId) + '>' : '',\n  '**Виконання n8n:** ' + $execution.id\n].filter(s => s).join('\\n').slice(0, 1990) }) }}",
+        "operation": "executeQuery",
+        "query": "SELECT o.decision, o.reason, o.offer_id AS \"offerId\", o.session_id AS \"sessionId\", o.session_name AS \"sessionName\",\n       to_char(o.start_date AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS \"start\",\n       $1::text AS \"cardId\", $2::text AS \"name\", $3::text AS \"phone\", $4::text AS \"pipeline\"\nFROM interview_offer_session($1::text, $2::text, $3::text, $4::text) o",
         "options": {
-          "timeout": 20000
+          "queryReplacement": "={{ [$json.cardId, $json.name, $json.phone, $json.pipeline] }}"
         }
       },
-      "notes": "Паралельний запуск прибрав цей запис",
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_POSTGRES_CRED",
+          "name": "Postgres (Interview DB)"
+        }
+      },
+      "retryOnFail": true
     },
     {
-      "id": "b4dfd82a-c08b-4512-8e2d-a9541f903acc",
-      "name": "Discord: дубль webhook прибрано",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "id": "6bf0d331-17bf-48da-b848-c9e093396f66",
+      "name": "Що робити далі",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
       "position": [
-        2192,
-        864
+        -1328,
+        624
       ],
       "parameters": {
-        "method": "POST",
-        "url": "={{ $('Конфіг').first().json.DISCORD_WEBHOOK_URL }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ allowed_mentions: { parse: [] }, content: [\n  'ℹ️ **Бронювання: дубль webhook прибрано**',\n  '**Причина:** ' + ($('Дедуплікація').first().json.reason || '—'),\n  '**Пояснення:** KeyCRM надіслав webhook повторно. Зайвий запис #' + $('Дедуплікація').first().json.participantId + ' видалено, бронь лишається за основним записом. Дій не потрібно.',\n  '**Лід:** ' + ($('Дедуплікація').first().json.name || '—') + ' · ' + ($('Дедуплікація').first().json.phone || '—'),\n  '**Воронка:** ' + ($('Дедуплікація').first().json.pipeline || '—'),\n  '**Картка KeyCRM:** ' + ($('Дедуплікація').first().json.cardId || '—'),\n  $('Дедуплікація').first().json.sessionId ? '**Сеанс:** <' + $('Конфіг').first().json.ADMIN_PANEL_URL + '/sessions/' + encodeURIComponent($('Дедуплікація').first().json.sessionId) + '>' : '',\n  '**Виконання n8n:** ' + $execution.id\n].filter(s => s).join('\\n').slice(0, 1990) }) }}",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "48a132cd-6f43-5464-b015-2175d275967a",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "offer",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "offer"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "53ec76c9-ed39-563d-82db-5b43cb5b380d",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "none",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "none"
+            }
+          ]
+        },
         "options": {
-          "timeout": 20000
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "skip"
         }
-      },
-      "notes": "Зайвий запис видалено, бронь лишається за основним",
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
+      }
     }
   ],
   "connections": {
@@ -1275,7 +564,7 @@
       "main": [
         [
           {
-            "node": "БД: пошук учасника за KeyCRM ID",
+            "node": "БД: запропонувати сеанс",
             "type": "main",
             "index": 0
           }
@@ -1283,342 +572,6 @@
         [
           {
             "node": "Алерт: не заповнені поля",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: пошук учасника за KeyCRM ID": {
-      "main": [
-        [
-          {
-            "node": "Перевірка дублів",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Перевірка дублів": {
-      "main": [
-        [
-          {
-            "node": "Що робити далі",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Що робити далі": {
-      "main": [
-        [
-          {
-            "node": "Спроба бронювання",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Пауза перед перевіркою гонки",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Алерт: потрібна ручна перевірка",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Discord: пропущено (вже оброблено)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Спроба бронювання": {
-      "main": [
-        [
-          {
-            "node": "БД: відкриті майбутні сесії",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: відкриті майбутні сесії": {
-      "main": [
-        [
-          {
-            "node": "Вибір найближчої сесії",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Вибір найближчої сесії": {
-      "main": [
-        [
-          {
-            "node": "Є вільна сесія?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Є вільна сесія?": {
-      "main": [
-        [
-          {
-            "node": "БД: повторна перевірка сесії",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Алерт: немає вільних сесій",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: повторна перевірка сесії": {
-      "main": [
-        [
-          {
-            "node": "БД: активні учасники сесії",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: активні учасники сесії": {
-      "main": [
-        [
-          {
-            "node": "Місце ще вільне?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Місце ще вільне?": {
-      "main": [
-        [
-          {
-            "node": "Місце доступне?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Місце доступне?": {
-      "main": [
-        [
-          {
-            "node": "БД: створити учасника (Reserved)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Спроба бронювання",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: створити учасника (Reserved)": {
-      "main": [
-        [
-          {
-            "node": "Запам'ятати ID учасника",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Запам'ятати ID учасника": {
-      "main": [
-        [
-          {
-            "node": "Пауза перед перевіркою гонки",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Пауза перед перевіркою гонки": {
-      "main": [
-        [
-          {
-            "node": "БД: усі записи з цим KeyCRM ID",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: усі записи з цим KeyCRM ID": {
-      "main": [
-        [
-          {
-            "node": "Дедуплікація",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Дедуплікація": {
-      "main": [
-        [
-          {
-            "node": "Результат дедуплікації",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Результат дедуплікації": {
-      "main": [
-        [
-          {
-            "node": "БД: сесія (актуальний стан)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "БД: видалити дубль",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Discord: запис видалено іншим запуском",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: сесія (актуальний стан)": {
-      "main": [
-        [
-          {
-            "node": "Дані сесії",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Дані сесії": {
-      "main": [
-        [
-          {
-            "node": "БД: учасники сесії",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: учасники сесії": {
-      "main": [
-        [
-          {
-            "node": "Ранжування: місце моє?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Ранжування: місце моє?": {
-      "main": [
-        [
-          {
-            "node": "Місце підтверджено?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Місце підтверджено?": {
-      "main": [
-        [
-          {
-            "node": "Сесію заповнено?",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Дані для KeyCRM",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "БД: зняти бронювання (місце втрачено)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "БД: зняти бронювання (місце втрачено)": {
-      "main": [
-        [
-          {
-            "node": "Повернути контекст у цикл",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Повернути контекст у цикл": {
-      "main": [
-        [
-          {
-            "node": "Спроба бронювання",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Сесію заповнено?": {
-      "main": [
-        [
-          {
-            "node": "БД: сесія → Full",
             "type": "main",
             "index": 0
           }
@@ -1658,7 +611,7 @@
       "main": [
         [
           {
-            "node": "Готово: заброньовано і синхронізовано",
+            "node": "Готово: час запропоновано",
             "type": "main",
             "index": 0
           }
@@ -1698,17 +651,6 @@
         ]
       ]
     },
-    "Алерт: потрібна ручна перевірка": {
-      "main": [
-        [
-          {
-            "node": "Discord: алерт бронювання",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Алерт: немає вільних сесій": {
       "main": [
         [
@@ -1720,11 +662,36 @@
         ]
       ]
     },
-    "БД: видалити дубль": {
+    "БД: запропонувати сеанс": {
       "main": [
         [
           {
-            "node": "Discord: дубль webhook прибрано",
+            "node": "Що робити далі",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Що робити далі": {
+      "main": [
+        [
+          {
+            "node": "Дані для KeyCRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Алерт: немає вільних сесій",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Discord: пропущено (вже оброблено)",
             "type": "main",
             "index": 0
           }

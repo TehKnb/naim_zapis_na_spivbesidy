@@ -108,7 +108,7 @@ function SessionFormDialog({ state, onClose }: { state: FormState; onClose: () =
     if (!max.trim()) e.maxParticipants = 'Вкажіть кількість';
     else if (!Number.isInteger(n) || n <= 0) e.maxParticipants = 'Має бути додатне ціле число';
     else if (n > 1000) e.maxParticipants = 'Занадто велике значення';
-    else if (session && n < session.currentCount) e.maxParticipants = `Не менше ${session.currentCount} — стільки кандидатів уже зареєстровано`;
+    else if (session && n < session.currentCount && n !== session.maxParticipants) e.maxParticipants = `Не менше ${session.currentCount} — стільки кандидатів уже зареєстровано`;
     return e;
   }
 
@@ -235,11 +235,11 @@ function SessionFormDialog({ state, onClose }: { state: FormState; onClose: () =
         </div>
         <label className="block">
           <span className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-ink"><Users className="h-4 w-4 text-ink-muted" /> Максимальна кількість учасників</span>
-          <input type="number" inputMode="numeric" min={session?.currentCount || 1} step={1} value={max} onChange={(e) => setMax(e.target.value)} disabled={pending}
+          <input type="number" inputMode="numeric" min={session ? Math.min(session.currentCount, session.maxParticipants) || 1 : 1} step={1} value={max} onChange={(e) => setMax(e.target.value)} disabled={pending}
             aria-invalid={!!errors.maxParticipants} className={cx(field, errors.maxParticipants ? 'border-danger' : 'border-line-strong')} />
           {err('maxParticipants')}
           {session && session.currentCount > 0 && !errors.maxParticipants && (
-            <p className="mt-1.5 text-xs text-ink-muted">Уже зареєстровано {pluralCandidates(session.currentCount)} — менше вказати не можна.</p>
+            <p className="mt-1.5 text-xs text-ink-muted">Уже зареєстровано {pluralCandidates(session.currentCount)} — {session.currentCount > session.maxParticipants ? 'це більше за ліміт, бо дехто погодився на цей час одночасно. Ліміт можна лишити або збільшити.' : 'менше вказати не можна.'}</p>
           )}
         </label>
         <div className="rounded-lg bg-brand-soft px-3 py-2.5">

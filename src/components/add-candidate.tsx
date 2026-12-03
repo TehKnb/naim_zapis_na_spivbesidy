@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { useAddParticipant, useCandidates } from '@/hooks/use-sessions';
 import { ClientApiError } from '@/lib/api-client';
 import { formatDate, formatTime, formatWeekdayShort } from '@/lib/time';
-import { MANUAL_STATUSES } from '@/lib/config';
+import { CANDIDATE_STATUS_ID, MANUAL_STATUSES } from '@/lib/config';
 import type { Candidate, Session } from '@/lib/types';
 import { PipelineDot } from './pipeline-filter';
 import { Button, cx, Modal, Skeleton } from './ui';
@@ -19,7 +19,7 @@ type StatusFilter = 'all' | number;
 
 /**
  * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах «Запросили на 1 тур», «Відібрано» і «Передзвонити».
- * «Запросили на 1 тур» записуються підтвердженими, решта — бронню, яку підтверджує голосовий агент.
+ * Запис одразу підтверджений.
  */
 export function AddCandidate({ session }: { session: Session }) {
   const [open, setOpen] = useState(false);
@@ -163,27 +163,25 @@ export function AddCandidate({ session }: { session: Session }) {
         </div>
       )}
 
-      {picked && <ConfirmAdd session={session} candidate={picked} agentPaused={query.data?.agentPaused ?? false} onClose={() => setPicked(null)} />}
+      {picked && <ConfirmAdd session={session} candidate={picked} onClose={() => setPicked(null)} />}
     </div>
   );
 }
 
-function ConfirmAdd({ session, candidate, agentPaused, onClose }: { session: Session; candidate: Candidate; agentPaused: boolean; onClose: () => void }) {
+function ConfirmAdd({ session, candidate, onClose }: { session: Session; candidate: Candidate; onClose: () => void }) {
   const add = useAddParticipant(session.id);
   const [err, setErr] = useState<string | null>(null);
   const now = currentInterview(candidate);
-  const reserve = candidate.registration === 'Reserved';
 
   async function confirm() {
     if (add.isPending) return;
     setErr(null);
     try {
       const r = await add.mutateAsync(candidate.cardId);
-      const done = r.registration === 'Reserved' ? 'Кандидата заброньовано' : 'Кандидата записано';
       if (r.keycrmSync === 'Failed') {
-        toast.warning(`${done}, але KeyCRM не оновлено`, { description: r.warning, duration: 12000 });
+        toast.warning('Кандидата записано, але KeyCRM не оновлено', { description: r.warning, duration: 12000 });
       } else {
-        toast.success(done, { description: `${candidate.name} · ${when(session.startDate)}${r.registration === 'Reserved' ? (agentPaused ? ' · бронь без підтвердження' : ' · чекає дзвінка агента') : ''}` });
+        toast.success('Кандидата записано', { description: `${candidate.name} · ${when(session.startDate)}` });
       }
       onClose();
     } catch (e) {
@@ -192,10 +190,10 @@ function ConfirmAdd({ session, candidate, agentPaused, onClose }: { session: Ses
   }
 
   return (
-    <Modal open size="sm" onClose={onClose} closeDisabled={add.isPending} title={reserve ? 'Забронювати місце кандидату?' : 'Записати кандидата?'} description={session.name}
+    <Modal open size="sm" onClose={onClose} closeDisabled={add.isPending} title="Записати кандидата?" description={session.name}
       footer={<>
         <Button variant="secondary" onClick={onClose} disabled={add.isPending}>Скасувати</Button>
-        <Button onClick={confirm} loading={add.isPending} data-autofocus>{reserve ? 'Забронювати' : 'Записати'}</Button>
+        <Button onClick={confirm} loading={add.isPending} data-autofocus>Записати</Button>
       </>}>
       <div className="space-y-3 text-sm">
         <div className="rounded-lg border border-line px-3 py-2.5">
@@ -206,11 +204,7 @@ function ConfirmAdd({ session, candidate, agentPaused, onClose }: { session: Ses
           <p className="mt-1.5 text-xs"><StatusTag candidate={candidate} /></p>
         </div>
         <p className="rounded-lg border border-line px-3 py-2.5 text-ink">
-          {reserve
-            ? <>Лід у статусі «{candidate.statusName}», тож запис буде <b>бронню</b>. {agentPaused
-                ? 'Обробку відповідей голосового агента зараз вимкнено: бронь не підтвердиться і не зніметься сама.'
-                : 'Голосовий агент подзвонить кандидату: «так» підтвердить співбесіду, «ні» зніме бронь і звільнить місце.'}</>
-            : <>Лід у статусі «{candidate.statusName}», тож запис буде одразу <b>підтвердженим</b>.</>}
+          Запис буде одразу <b>підтвердженим</b>. Відповідь «ні» від голосового агента його не скасує.
         </p>
         <div className="rounded-lg bg-primary-50 px-3 py-2.5 text-ink">
           <p className="text-xs font-medium text-ink-muted">Час співбесіди в KeyCRM буде перезаписано</p>
@@ -243,7 +237,7 @@ function ConfirmAdd({ session, candidate, agentPaused, onClose }: { session: Ses
 
 function StatusTag({ candidate }: { candidate: Candidate }) {
   return (
-    <span className={cx('inline-flex rounded px-1.5 py-px text-[11px] font-semibold', candidate.registration === 'Reserved' ? 'bg-primary-50 text-primary' : 'bg-neutral-100 text-ink-muted')}>
+    <span className={cx('inline-flex rounded px-1.5 py-px text-[11px] font-semibold', candidate.statusId === CANDIDATE_STATUS_ID ? 'bg-neutral-100 text-ink-muted' : 'bg-primary-50 text-primary')}>
       {candidate.statusName}
     </span>
   );

@@ -1,8 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
 import { ApiFailure } from '@/lib/api-failure';
-import { handleAgentResponse, logAgentEvent, rebalancePipeline, writeNextContactForCard } from '@/lib/agent-service';
+import { handleAgentResponse, logAgentEvent, syncAcceptedCard } from '@/lib/agent-service';
 import { isVoiceAgentPaused } from '@/lib/config';
+import { sendDiscord } from '@/lib/discord';
 import { errorResponse } from '@/lib/server-route';
 
 export const dynamic = 'force-dynamic';
@@ -76,15 +77,15 @@ export async function POST(req: Request) {
       return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
     }
 
-    const { result, freedPipelines, writeNextContact } = await handleAgentResponse({ cardId, confirmed: confirmed!, statusId, payload: body });
+    const { result, syncCard, alert } = await handleAgentResponse(cardId, confirmed!);
     await logAgentEvent({ cardId, confirmed, statusId, payload: body, result: result.result, details: result });
 
-    // Підтверджено: час співбесіди → «Час наступного контакту» в картці. Після відповіді агенту,
-    // бо KeyCRM застосовує зміну із затримкою і запис перевіряється перечитуванням картки
-    if (writeNextContact) {
+    // Час підтвердженої співбесіди → картка KeyCRM. Після відповіді агенту, бо KeyCRM застосовує зміну
+    // із затримкою і запис перевіряється перечитуванням картки
+    if (syncCard) {
       after(async () => {
         try {
-          const r = await writeNextContactForCard(cardId);
+          const r = await syncAcceptedCard(cardId);
           await logAgentEvent({ cardId, confirmed, statusId, payload: {}, result: 'next_contact', details: r });
         } catch (e) {
           console.error(`[next_contact] картка ${cardId}:`, e instanceof Error ? e.message : e);
@@ -93,20 +94,17 @@ export async function POST(req: Request) {
       });
     }
 
-    // Перерозподіл звільнених місць — після відповіді агенту (може тривати кілька секунд через запити до KeyCRM)
-    if (freedPipelines.length) {
+    // Потрібне рішення менеджера → Discord
+    if (alert) {
       after(async () => {
-        for (const pipeline of freedPipelines) {
-          try {
-            const moves = await rebalancePipeline(pipeline);
-            if (moves.length) {
-              console.log(`[rebalance] «${pipeline}»: перенесено ${moves.length}`);
-              await logAgentEvent({ cardId, confirmed, statusId, payload: {}, result: 'rebalance', details: { pipeline, moves } });
-            }
-          } catch (e) {
-            console.error(`[rebalance] «${pipeline}»:`, e instanceof Error ? e.message : e);
-            await logAgentEvent({ cardId, confirmed, statusId, payload: {}, result: 'rebalance_error', details: { pipeline, error: e instanceof Error ? e.message : String(e) } });
-          }
+        const text = alert.filter(Boolean).join('\n');
+        try {
+          await sendDiscord(alert);
+          await logAgentEvent({ cardId, confirmed, statusId, payload: {}, result: 'alert', details: { text } });
+        } catch (e) {
+          const error = e instanceof Error ? e.message : String(e);
+          console.error(`[alert] картка ${cardId}:`, error);
+          await logAgentEvent({ cardId, confirmed, statusId, payload: {}, result: 'alert_error', details: { error, text } });
         }
       });
     }

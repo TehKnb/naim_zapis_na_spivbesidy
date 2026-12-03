@@ -8,11 +8,11 @@ export interface Session {
   startDate: string;
   status: SessionStatus;
   maxParticipants: number;
-  /** Активні реєстрації (без Cancelled): бронь + підтверджені. */
+  /** Активні реєстрації (без Cancelled). Може бути більше за maxParticipants: запас OVERBOOK_SEATS для тих, хто погодився на цей час. */
   currentCount: number;
   /** Підтверджені (кандидат підтвердив час агенту або записаний вручну). */
   confirmedCount?: number;
-  /** Броні, які ще чекають підтвердження. */
+  /** Броні, що лишились від попередньої версії (нові не створюються). */
   reservedCount?: number;
   availableSeats: number;
   isPast: boolean;
@@ -27,7 +27,7 @@ export interface Session {
   updatedAt?: string | null;
 }
 
-/** Reserved — бронь (кандидат ще не підтвердив час), Confirmed — підтверджено, Cancelled — знято. */
+/** Confirmed — підтверджено, Cancelled — знято, Reserved — бронь із попередньої версії (нові не створюються). */
 export type RegistrationStatus = 'Reserved' | 'Confirmed' | 'Cancelled';
 export type KeycrmSync = 'Pending' | 'Synced' | 'Failed';
 
@@ -81,10 +81,9 @@ export interface Candidate {
   cardId: string;
   name: string;
   phone: string;
-  /** Статус картки KeyCRM і статус, який отримає запис: Confirmed («Запросили на 1 тур») або Reserved («Відібрано», «Передзвонити»). */
+  /** Статус картки KeyCRM. */
   statusId: number;
   statusName: string;
-  registration: 'Confirmed' | 'Reserved';
   pipelineId: number | null;
   pipelineName: string;
   /** Поточний час співбесіди з поля KeyCRM (ISO UTC); null — не заповнено або не розпізнано. */
@@ -103,8 +102,6 @@ export interface AddParticipantResult {
   session: Session;
   keycrmSync: 'Synced' | 'Failed';
   previousCancelled: number;
-  /** Статус створеного запису: Reserved — бронь чекає підтвердження голосовим агентом. */
-  registration: 'Confirmed' | 'Reserved';
   warning?: string;
 }
 

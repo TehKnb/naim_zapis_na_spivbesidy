@@ -4,10 +4,11 @@
  * Лише сервер: викликається з route handlers після перевірки авторизації.
  */
 import { DateTime } from 'luxon';
+import { clearCardTime, reopenSessions } from './agent-service';
 import { ApiFailure } from './api-failure';
 import { INTERVIEW_FIELD_UUID, MANUAL_STATUSES, manualStatus } from './config';
 import { query, transaction, type Tx } from './db';
-import { cardField, cardName, cardPhone, cardPipelineId, clearInterviewTime, fetchCandidateCards, fetchCard, interviewIso, KeycrmError, writeInterviewTime } from './keycrm';
+import { cardField, cardName, cardPhone, cardPipelineId, fetchCandidateCards, fetchCard, interviewIso, KeycrmError, writeInterviewTime } from './keycrm';
 import { TZ } from './time';
 import type { AddParticipantResult, Candidate, Participant, Pipeline, RemoveParticipantResult, Responsible, Session, SessionResponsible, SessionStatus } from './types';
 
@@ -207,7 +208,8 @@ export async function updateSession(sessionId: string, input: SessionWrite): Pro
     const max = input.maxParticipants;
     const startChanged = new Date(startIso).getTime() !== new Date(s.start_date).getTime();
     if (startChanged && new Date(startIso).getTime() <= Date.now()) throw new ApiFailure(400, 'START_IN_PAST', 'Не можна перенести співбесіду в минуле');
-    if (max < count) {
+    // Запас понад ліміт (OVERBOOK_SEATS) не заважає редагувати решту полів: незмінений ліміт дозволено
+    if (max < count && max !== s.max_participants) {
       throw new ApiFailure(409, 'CAPACITY_BELOW_REGISTERED', `Не можна зменшити місткість нижче поточної кількості зареєстрованих кандидатів (${count})`, { currentCount: count });
     }
     const pid = input.pipelineId;
@@ -284,7 +286,6 @@ export async function listCandidates(sessionId: string): Promise<{ candidates: C
         phone: cardPhone(c),
         statusId: status.id,
         statusName: status.name,
-        registration: status.registration,
         pipelineId: pid,
         pipelineName: pipelineName(pid),
         interviewAt: interviewIso(raw),
@@ -310,8 +311,8 @@ export async function listCandidates(sessionId: string): Promise<{ candidates: C
 }
 
 /**
- * Записує ліда на співбесіду: «Запросили на 1 тур» — підтвердженим записом, «Відібрано» і «Передзвонити» — бронню
- * (її підтверджує або знімає голосовий агент). Попередні активні записи на інші співбесіди скасовуються,
+ * Записує ліда зі статусів MANUAL_STATUSES на співбесіду одразу підтвердженим записом. Попередні активні записи
+ * на інші співбесіди скасовуються, пропозиція, що чекала відповіді агента, знімається,
  * потім у картку KeyCRM пишеться новий час (статус картки не змінюється).
  * Якщо KeyCRM не оновився — запис лишається з keycrm_sync = Failed, його можна повторити.
  */
@@ -329,10 +330,10 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     throw keycrmFailure('Не вдалося отримати картку з KeyCRM.', e);
   }
   if (!card) throw new ApiFailure(404, 'CARD_NOT_FOUND', 'Картку KeyCRM не знайдено');
-  const status = manualStatus(card.status_id);
-  if (!status) throw new ApiFailure(409, 'WRONG_STATUS', `Лід уже не в жодному зі статусів ${MANUAL_STATUSES.map((s) => `«${s.name}»`).join(', ')}. Оновіть список.`);
+  if (!manualStatus(card.status_id)) throw new ApiFailure(409, 'WRONG_STATUS', `Лід уже не в жодному зі статусів ${MANUAL_STATUSES.map((s) => `«${s.name}»`).join(', ')}. Оновіть список.`);
 
   const booked = await transaction(async (tx) => {
+    await tx.query('SELECT interview_lock_card($1)', [cardId]);
     const s = await lockSession(tx, sessionId);
     if (new Date(s.start_date).getTime() <= Date.now()) throw pastError();
     // Активні записи кандидата на майбутні співбесіди (і на цю); записи на минулі — історія, їх не чіпаємо
@@ -361,13 +362,15 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     }
     // Співбесіди, з яких кандидата забрали, знову мають вільне місце
     if (oldSessionIds.length) {
-      await tx.query("UPDATE interview_sessions SET status = 'Open' WHERE session_id = ANY($1::text[]) AND status = 'Full'", [oldSessionIds]);
+      await reopenSessions(tx, oldSessionIds);
     }
+    // Час обрав менеджер: попередня пропозиція вже не діє
+    await tx.query("UPDATE interview_offers SET status = 'Replaced' WHERE keycrm_id = $1 AND status IN ('Pending', 'NeedsManager')", [cardId]);
     const participant = (
       await tx.query<ParticipantRow>(
         `INSERT INTO interview_participants (keycrm_id, name, phone, session_id, registration_status, keycrm_sync, sync_error)
-         VALUES ($1, $2, $3, $4, $5, 'Pending', '') RETURNING *`, // «Запросили на 1 тур» — одразу підтверджено; «Відібрано» і «Передзвонити» — бронь до дзвінка агента
-        [cardId, cardName(card!), cardPhone(card!), sessionId, status.registration],
+         VALUES ($1, $2, $3, $4, 'Confirmed', 'Pending', '') RETURNING *`,
+        [cardId, cardName(card!), cardPhone(card!), sessionId],
       )
     ).rows[0];
     const newCount = count + 1;
@@ -388,7 +391,6 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
       session,
       keycrmSync: 'Failed',
       previousCancelled: booked.previousCount,
-      registration: status.registration,
       warning: `Кандидата записано, але поле співбесіди в KeyCRM не оновлено. Деталі — у sync_error (interview_participants). ${text}`,
     };
   }
@@ -398,25 +400,13 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     session,
     keycrmSync: 'Synced',
     previousCancelled: booked.previousCount,
-    registration: status.registration,
   };
 }
 
-/** Активна бронь або підтверджений запис ліда на майбутню співбесіду (якщо є). */
-async function activeFutureStart(cardId: string): Promise<string | null> {
-  const [row] = await query<{ start_date: Date }>(
-    `SELECT s.start_date FROM interview_participants p JOIN interview_sessions s USING (session_id)
-      WHERE p.keycrm_id = $1 AND p.registration_status <> 'Cancelled' AND s.start_date > now()
-      ORDER BY p.id DESC LIMIT 1`,
-    [cardId],
-  );
-  return row ? iso(row.start_date) : null;
-}
-
 /**
- * Прибирає кандидата (бронь або підтверджений запис) зі співбесіди: запис стає Cancelled (removed_manually),
+ * Прибирає кандидата зі співбесіди: запис стає Cancelled (removed_manually),
  * місце звільняється, поле співбесіди в картці KeyCRM очищається. Статус картки не змінюється.
- * Перерозподіл тут не запускається: звільнене вручну місце лишається менеджеру.
+ * Звільнене місце система знову пропонує новим лідам.
  * Якщо KeyCRM не очистився (Failed) — повторний виклик для того самого запису повторює лише очищення.
  */
 export async function removeParticipant(sessionId: string, participantId: number): Promise<RemoveParticipantResult> {
@@ -438,8 +428,8 @@ export async function removeParticipant(sessionId: string, participantId: number
         [participantId],
       )
     ).rows[0];
-    // Заповнена співбесіда знову відкрита (закриту вручну не чіпаємо)
-    await tx.query("UPDATE interview_sessions SET status = 'Open' WHERE session_id = $1 AND status = 'Full'", [sessionId]);
+    // Заповнена співбесіда знову відкрита, якщо місце справді звільнилося (закриту вручну не чіпаємо)
+    await reopenSessions(tx, [sessionId]);
     return { participant, session: s, clear: true };
   });
 
@@ -449,13 +439,7 @@ export async function removeParticipant(sessionId: string, participantId: number
     const cardId = removed.participant.keycrm_id;
     let error = '';
     try {
-      // Лід уже записаний на іншу співбесіду → поле в картці належить тому запису, не чіпаємо
-      if (!(await activeFutureStart(cardId))) {
-        await clearInterviewTime(cardId);
-        // Очищення триває кілька секунд: якщо ліда за цей час записали знову — повертаємо його новий час
-        const rebooked = await activeFutureStart(cardId);
-        if (rebooked) await writeInterviewTime(cardId, rebooked);
-      }
+      await clearCardTime(cardId); // лід уже має інший запис чи пропозицію → поле в картці належить їм, не чіпаємо
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       sync = 'Failed';
