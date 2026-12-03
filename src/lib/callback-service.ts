@@ -8,7 +8,7 @@
  * Місця пропозиція не займає (див. agent-service.ts).
  */
 import { logAgentEvent } from './agent-service';
-import { CALLBACK_MIN_LEAD_MINUTES, CALLBACK_REFRESH_MINUTES, CALLBACK_STATUS_ID, INTERVIEW_FIELD_UUID } from './config';
+import { CALLBACK_MIN_LEAD_MINUTES, CALLBACK_REFRESH_MINUTES, CALLBACK_STATUS_ID, INTERVIEW_FIELD_UUID, isAutomationOn } from './config';
 import { query, transaction } from './db';
 import { sendDiscord } from './discord';
 import { cardField, cardInterviewIso, cardName, cardPhone, cardPipelineId, clearInterviewTime, fetchCard, fetchStatusCards, sameMinute, sleep, writeInterviewTime, type KeycrmCard } from './keycrm';
@@ -197,9 +197,9 @@ export async function refreshAfterCall(cardId: string): Promise<void> {
   }
 }
 
-/** Тимчасово вимкнено всюди, доки не змінимо логіку обробки «Передзвонити». Вмикає лише CALLBACK_REFRESH=true. */
+/** Тимчасово вимкнено всюди, доки не змінимо логіку обробки «Передзвонити». Потрібні AUTOMATION_ENABLED=true і CALLBACK_REFRESH=true. */
 function isCallbackRefreshOn(): boolean {
-  return process.env.CALLBACK_REFRESH?.trim().toLowerCase() === 'true';
+  return isAutomationOn() && process.env.CALLBACK_REFRESH?.trim().toLowerCase() === 'true';
 }
 
 /** Запускає регулярну перевірку разом із сервером (src/instrumentation.ts). */

@@ -30,11 +30,17 @@ export const MANUAL_STATUSES: readonly { id: number; name: string }[] = [
 ];
 export const manualStatus = (statusId: unknown) => MANUAL_STATUSES.find((s) => s.id === Number(statusId)) ?? null;
 /**
+ * Спільний вимикач усього, що платформа робить без дій менеджера: обробка відповідей голосового агента
+ * (записи, картки KeyCRM, сповіщення в Discord) і оновлення дат у «Передзвонити». Тимчасово вимкнено з 03.12.2026,
+ * доки не змінимо логіку. Вмикає лише AUTOMATION_ENABLED=true; далі діють VOICE_AGENT_PAUSED і CALLBACK_REFRESH.
+ */
+export const isAutomationOn = () => process.env.AUTOMATION_ENABLED?.trim().toLowerCase() === 'true';
+/**
  * Пауза webhook голосового агента (тимчасово, з 02.12.2026): відповіді агента лише записуються в журнал,
- * записи й картки KeyCRM не змінюються. Щоб увімкнути обробку — VOICE_AGENT_PAUSED=false у змінних середовища.
+ * записи й картки KeyCRM не змінюються. Щоб увімкнути обробку — AUTOMATION_ENABLED=true і VOICE_AGENT_PAUSED=false у змінних середовища.
  * Читається лише на сервері (у браузері змінної немає).
  */
-export const isVoiceAgentPaused = () => process.env.VOICE_AGENT_PAUSED?.trim().toLowerCase() !== 'false';
+export const isVoiceAgentPaused = () => !isAutomationOn() || process.env.VOICE_AGENT_PAUSED?.trim().toLowerCase() !== 'false';
 /**
  * Запас понад ліміт сеансу для лідів, які погодилися на запропонований час (до відповіді місце за ними не тримається).
  * Нові пропозиції на заповнений сеанс не робляться, ручний запис запасу не використовує.
