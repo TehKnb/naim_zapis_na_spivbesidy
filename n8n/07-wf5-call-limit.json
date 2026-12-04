@@ -1,0 +1,192 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Найближча співбесіда воронки, де ще є місця. Завжди повертає рівно один рядок.\n-- Параметри: 1) ID воронки KeyCRM; 2) за скільки хвилин до початку вже не пропонувати\nSELECT\n  n.session_id IS NOT NULL AS found,\n  COALESCE(n.free_seats, 0) AS free_seats,\n  COALESCE(to_char(n.kyiv, 'YYYY-MM-DD\"T\"HH24:MI'), '') AS interview_datetime,\n  COALESCE(\n    (ARRAY['неділя','понеділок','вівторок','середа','четвер','п''ятниця','субота'])[extract(dow FROM n.kyiv)::int + 1]\n    || ', ' || extract(day FROM n.kyiv)::int || ' '\n    || (ARRAY['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'])[extract(month FROM n.kyiv)::int]\n    || ', ' || to_char(n.kyiv, 'HH24:MI'), '') AS interview_datetime_label,\n  COALESCE(n.session_id, '') AS session_id,\n  COALESCE(n.session_name, '') AS session_name\nFROM (SELECT 1) AS one\nLEFT JOIN (\n  SELECT w.* FROM (\n    SELECT s.id, s.session_id, s.session_name, s.start_date,\n           s.start_date AT TIME ZONE 'Europe/Kyiv' AS kyiv,\n           s.max_participants - (SELECT count(*)::int FROM interview_participants p\n                                  WHERE p.session_id = s.session_id AND p.registration_status <> 'Cancelled') AS free_seats\n      FROM interview_sessions s\n     WHERE s.pipeline_id = $1::int\n       AND s.status = 'Open'\n       AND s.start_date > now() + make_interval(mins => $2::int)\n  ) w\n  WHERE w.free_seats > 0\n  ORDER BY w.start_date, w.id\n  LIMIT 1\n) n ON true",
+        "options": {
+          "queryReplacement": "={{ [Number($('Loop Over Items').item.json.context.pipeline_id) || 0, 120] }}"
+        }
+      },
+      "id": "799cc3ec-8bda-5244-a46f-6872a9e7cf5e",
+      "name": "БД: найближча співбесіда",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        0,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Лише читання. Другий параметр: за скільки хвилин до початку вже не пропонувати (120)"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "2ac29e10-df44-5da0-8b21-8ec49959f4a1",
+              "leftValue": "={{ $json.found }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "01ce020b-11e7-5d01-9e6f-c57f194bbb35",
+      "name": "Є співбесіда?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "lFWVWBQxuyK4wml3"
+        },
+        "filters": {
+          "conditions": []
+        },
+        "returnAll": true
+      },
+      "id": "ebce5b21-1389-5625-a31c-4e050a72009b",
+      "name": "Активні дзвінки",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "6a521879-0fa8-514c-9861-8f130f114914",
+              "leftValue": "={{ (Date.now() - new Date($json.updatedAt).getTime() > 15 * 60000 ? 0 : Number($json.active_calls || 0)) < $('БД: найближча співбесіда').item.json.free_seats }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "2528e1f6-a983-5eb9-b39a-389f8dc64cf1",
+      "name": "Є місце для дзвінка?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        672,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 60
+      },
+      "id": "c764e545-28f7-5ef6-a9e2-f1e0d46dd782",
+      "name": "Почекати 60 с",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        64
+      ],
+      "webhookId": "0f91e00a-279e-538a-bacc-82a43a44b201"
+    }
+  ],
+  "connections": {
+    "БД: найближча співбесіда": {
+      "main": [
+        [
+          {
+            "node": "Є співбесіда?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Є співбесіда?": {
+      "main": [
+        [
+          {
+            "node": "Активні дзвінки",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Активні дзвінки": {
+      "main": [
+        [
+          {
+            "node": "Є місце для дзвінка?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Є місце для дзвінка?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Почекати 60 с",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Почекати 60 с": {
+      "main": [
+        [
+          {
+            "node": "БД: найближча співбесіда",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {}
+}
