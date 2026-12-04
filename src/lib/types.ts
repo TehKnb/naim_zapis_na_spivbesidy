@@ -76,7 +76,7 @@ export interface SessionInput {
   responsibleIds: number[];
 }
 
-/** Лід KeyCRM у статусі «Запросили на 1 тур», «Відібрано» або «Передзвонити» — кандидат для ручного запису на співбесіду. */
+/** Лід KeyCRM в одному зі статусів MANUAL_STATUSES — кандидат для ручного запису на співбесіду. */
 export interface Candidate {
   cardId: string;
   name: string;

@@ -2,7 +2,6 @@ import { timingSafeEqual } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
 import { ApiFailure } from '@/lib/api-failure';
 import { handleAgentResponse, logAgentEvent, syncAcceptedCard } from '@/lib/agent-service';
-import { refreshAfterCall } from '@/lib/callback-service';
 import { isVoiceAgentPaused } from '@/lib/config';
 import { sendDiscord } from '@/lib/discord';
 import { errorResponse } from '@/lib/server-route';
@@ -92,7 +91,7 @@ export async function POST(req: Request) {
     const rawTold = body.interview_at ?? body.interviewAt;
     const told = parseTold(rawTold);
     if (rawTold && !told) console.error(`[agent] картка ${cardId}: не розпізнано interview_at`);
-    const { result, syncCard, refreshCard, alert } = await handleAgentResponse(cardId, confirmed!, told);
+    const { result, syncCard, alert } = await handleAgentResponse(cardId, confirmed!, told);
     await logAgentEvent({ cardId, confirmed, statusId, payload: body, result: result.result, details: { ...result, ...(rawTold && !told ? { interview_at_ignored: true } : {}) } });
 
     // Час підтвердженої співбесіди → картка KeyCRM. Після відповіді агенту, бо KeyCRM застосовує зміну
@@ -108,9 +107,6 @@ export async function POST(req: Request) {
         }
       });
     }
-
-    // «Ні» або не додзвонився: дата в картці має лишатись актуальною для повторного дзвінка
-    if (refreshCard) after(() => refreshAfterCall(cardId));
 
     // Потрібне рішення менеджера → Discord
     if (alert) {

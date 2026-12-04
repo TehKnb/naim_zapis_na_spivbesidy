@@ -14,7 +14,7 @@ export function GET(_req: Request, { params }: Ctx) {
   });
 }
 
-/** Ручний запис кандидата (лід KeyCRM у статусі «Запросили на 1 тур», «Відібрано» або «Передзвонити»; запис одразу підтверджений): { cardId }. Перезаписує поле співбесіди в KeyCRM. */
+/** Ручний запис кандидата (лід KeyCRM у статусах MANUAL_STATUSES, lib/config.ts; запис одразу підтверджений): { cardId }. Перезаписує поле співбесіди в KeyCRM. */
 export function POST(req: Request, { params }: Ctx) {
   return guarded(async () => {
     const id = sessionIdParam((await params).id);

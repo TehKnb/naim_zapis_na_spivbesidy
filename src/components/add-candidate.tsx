@@ -18,7 +18,7 @@ const STATUSES = MANUAL_STATUSES.map((s) => s.name).map((n) => `«${n}»`).join(
 type StatusFilter = 'all' | number;
 
 /**
- * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах «Запросили на 1 тур», «Відібрано» і «Передзвонити».
+ * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах MANUAL_STATUSES (lib/config.ts).
  * Запис одразу підтверджений.
  */
 export function AddCandidate({ session }: { session: Session }) {
