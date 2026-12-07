@@ -21,6 +21,8 @@ export const SELECTED_STATUS_ID = 30;
 export const CALLBACK_STATUS_ID = 521;
 /** Статус «Перенос»: кандидат просить іншу дату. */
 export const RESCHEDULE_STATUS_ID = 531;
+/** Статус «Успіх ШІ»: голосовий агент записав кандидата (або менеджер переніс картку сюди вручну). */
+export const AI_SUCCESS_STATUS_ID = 939;
 /**
  * Статуси KeyCRM, з яких менеджер може вручну записати ліда на співбесіду (запис одразу підтверджений).
  * ID статусів у KeyCRM свої для кожної воронки; ці — воронки «Менеджер з продажу 1 етап» (ID 1).
@@ -30,6 +32,7 @@ export const MANUAL_STATUSES: readonly { id: number; name: string }[] = [
   { id: SELECTED_STATUS_ID, name: 'Відібрано' },
   { id: CALLBACK_STATUS_ID, name: 'Передзвонити' },
   { id: RESCHEDULE_STATUS_ID, name: 'Перенос' },
+  { id: AI_SUCCESS_STATUS_ID, name: 'Успіх ШІ' },
 ];
 export const manualStatus = (statusId: unknown) => MANUAL_STATUSES.find((s) => s.id === Number(statusId)) ?? null;
 /**
