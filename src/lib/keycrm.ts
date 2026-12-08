@@ -4,7 +4,7 @@
  */
 import { DateTime } from 'luxon';
 import { ApiFailure } from './api-failure';
-import { CANDIDATES_MAX_PAGES, INTERVIEW_FIELD_TYPE, INTERVIEW_FIELD_UUID, KEYCRM_API, KEYCRM_APPLY_CHECKS, KEYCRM_APPLY_DELAY_MS, KEYCRM_TIMEOUT_MS, MANUAL_STATUSES } from './config';
+import { CANDIDATES_MAX_PAGES, INTERVIEW_FIELD_TYPE, INTERVIEW_FIELD_UUID, KEYCRM_API, KEYCRM_APPLY_CHECKS, KEYCRM_APPLY_DELAY_MS, KEYCRM_TIMEOUT_MS, agentPipeline, manualStatusIds } from './config';
 import { TZ } from './time';
 
 export interface KeycrmCard {
@@ -95,18 +95,13 @@ export async function fetchStatusCards(statusIds: readonly number[]): Promise<{ 
   return { cards: all.filter((c) => c && c.id !== undefined && statusIds.includes(Number(c.status_id))), truncated: totalPages > CANDIDATES_MAX_PAGES };
 }
 
-/** Ліди в статусах, з яких можна вручну записати на співбесіду (MANUAL_STATUSES, усі воронки AGENT_PIPELINES). Статуси читаються послідовно. */
-export async function fetchCandidateCards(): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
+/** Ліди однієї воронки в статусах, з яких можна вручну записати на співбесіду (MANUAL_STATUSES), — одним запитом. */
+export async function fetchCandidateCards(pipelineId: number): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
+  const pipeline = agentPipeline(pipelineId);
+  if (!pipeline) return { cards: [], truncated: false };
+  const r = await fetchStatusCards(manualStatusIds(pipeline));
   const seen = new Set<string>();
-  const cards: KeycrmCard[] = [];
-  let truncated = false;
-  for (const [i, status] of MANUAL_STATUSES.entries()) {
-    if (i) await sleep(1000);
-    const r = await fetchStatusCards(status.ids);
-    truncated ||= r.truncated;
-    for (const c of r.cards) if (!seen.has(String(c.id))) { seen.add(String(c.id)); cards.push(c); }
-  }
-  return { cards, truncated };
+  return { cards: r.cards.filter((c) => !seen.has(String(c.id)) && !!seen.add(String(c.id))), truncated: r.truncated };
 }
 
 export async function fetchCard(cardId: string): Promise<KeycrmCard | null> {

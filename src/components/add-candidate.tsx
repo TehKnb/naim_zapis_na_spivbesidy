@@ -6,9 +6,8 @@ import { toast } from 'sonner';
 import { useAddParticipant, useCandidates } from '@/hooks/use-sessions';
 import { ClientApiError } from '@/lib/api-client';
 import { formatDate, formatTime, formatWeekdayShort } from '@/lib/time';
-import { MANUAL_STATUSES, type ManualStatusKey } from '@/lib/config';
+import { AGENT_PIPELINES, MANUAL_STATUSES, type ManualStatusKey } from '@/lib/config';
 import type { Candidate, Session } from '@/lib/types';
-import { PipelineDot } from './pipeline-filter';
 import { Button, cx, Modal, Skeleton } from './ui';
 
 const when = (iso: string) => `${formatWeekdayShort(iso)}, ${formatDate(iso)}, ${formatTime(iso)}`;
@@ -18,8 +17,8 @@ const STATUSES = MANUAL_STATUSES.map((s) => s.name).map((n) => `«${n}»`).join(
 type StatusFilter = 'all' | ManualStatusKey;
 
 /**
- * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах MANUAL_STATUSES (lib/config.ts).
- * Запис одразу підтверджений.
+ * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах MANUAL_STATUSES (lib/config.ts)
+ * лише з воронки цієї співбесіди. Запис одразу підтверджений.
  */
 export function AddCandidate({ session }: { session: Session }) {
   const [open, setOpen] = useState(false);
@@ -31,7 +30,10 @@ export function AddCandidate({ session }: { session: Session }) {
   const listId = useId();
   const query = useCandidates(session.id, open || !!picked);
 
-  const blocked = session.isPast ? 'Співбесіда вже минула' : session.availableSeats <= 0 ? 'Немає вільних місць — збільште максимальну кількість учасників' : null;
+  const blocked = !AGENT_PIPELINES.some((p) => p.id === session.pipelineId) ? `Ручний запис доступний лише на співбесіди воронок ${AGENT_PIPELINES.map((p) => `«${p.name}»`).join(', ')}`
+    : session.isPast ? 'Співбесіда вже минула'
+    : session.availableSeats <= 0 ? 'Немає вільних місць — збільште максимальну кількість учасників'
+    : null;
 
   useEffect(() => {
     if (!open) return;
@@ -46,7 +48,7 @@ export function AddCandidate({ session }: { session: Session }) {
     const all = (query.data?.candidates ?? []).filter((c) => status === 'all' || c.statusKey === status);
     if (!needle) return all;
     const digits = needle.replace(/\D/g, '');
-    return all.filter((c) => c.name.toLowerCase().includes(needle) || c.pipelineName.toLowerCase().includes(needle) || (digits.length >= 3 && c.phone.replace(/\D/g, '').includes(digits)));
+    return all.filter((c) => c.name.toLowerCase().includes(needle) || (digits.length >= 3 && c.phone.replace(/\D/g, '').includes(digits)));
   }, [query.data, q, status]);
 
   const close = () => { setOpen(false); setQ(''); root.current?.querySelector<HTMLButtonElement>('button[aria-haspopup]')?.focus(); };
@@ -68,7 +70,7 @@ export function AddCandidate({ session }: { session: Session }) {
         variant="secondary"
         onClick={() => setOpen((v) => !v)}
         disabled={!!blocked}
-        title={blocked ?? `Записати ліда зі статусів ${STATUSES}`}
+        title={blocked ?? `Записати ліда воронки «${session.pipelineName}» зі статусів ${STATUSES}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
@@ -92,7 +94,7 @@ export function AddCandidate({ session }: { session: Session }) {
             </div>
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-soft" />
-              <input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ім'я, телефон або воронка" aria-label="Пошук ліда"
+              <input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ім'я або телефон" aria-label="Пошук ліда"
                 className="h-9 w-full rounded-lg bg-neutral-50 pl-9 pr-3 text-sm text-ink outline-none placeholder:text-ink-soft focus:bg-surface focus:ring-2 focus:ring-primary/20" />
             </div>
           </div>
@@ -105,14 +107,17 @@ export function AddCandidate({ session }: { session: Session }) {
                 <p className="text-danger-700">{query.error instanceof ClientApiError ? query.error.message : 'Не вдалося завантажити лідів.'}</p>
                 <button type="button" onClick={() => query.refetch()} className="mt-2 font-semibold text-primary hover:underline">Спробувати ще раз</button>
               </div>
+            ) : query.data && !query.data.supported ? (
+              <p className="px-3 py-6 text-center text-sm text-ink-soft">
+                Ручний запис доступний лише на співбесіди воронок {AGENT_PIPELINES.map((p) => `«${p.name}»`).join(', ')}.
+              </p>
             ) : list.length === 0 ? (
               <p className="px-3 py-6 text-center text-sm text-ink-soft">
-                {query.data?.candidates.length ? 'Нікого не знайдено' : `У статусах ${STATUSES} зараз немає лідів`}
+                {query.data?.candidates.length ? 'Нікого не знайдено' : `У воронці «${session.pipelineName}» зараз немає лідів у статусах ${STATUSES}`}
               </p>
             ) : (
               list.map((c) => {
                 const now = currentInterview(c);
-                const samePipeline = c.pipelineId !== null && c.pipelineId === session.pipelineId;
                 return (
                   <button
                     key={c.cardId}
@@ -136,11 +141,6 @@ export function AddCandidate({ session }: { session: Session }) {
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-muted">
                       <StatusTag candidate={c} />
                       {c.phone && <span className="inline-flex items-center gap-1 tabular-nums"><Phone className="h-3 w-3" />{c.phone}</span>}
-                      {c.pipelineName && (
-                        <span className={cx('inline-flex min-w-0 items-center gap-1.5', samePipeline && 'font-medium text-ink')}>
-                          <PipelineDot id={c.pipelineId} className="h-2 w-2" /><span className="truncate">{c.pipelineName}</span>
-                        </span>
-                      )}
                     </span>
                     <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
                       <CalendarClock className="h-3 w-3" /> {now ? <>Зараз: {now}</> : 'Час співбесіди не заповнено'}

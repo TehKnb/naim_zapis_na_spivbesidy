@@ -6,11 +6,11 @@
 import { DateTime } from 'luxon';
 import { clearCardTime, reopenSessions } from './agent-service';
 import { ApiFailure } from './api-failure';
-import { INTERVIEW_FIELD_UUID, MANUAL_STATUSES, manualStatus } from './config';
+import { AGENT_PIPELINES, INTERVIEW_FIELD_UUID, MANUAL_STATUSES, agentPipeline, manualStatus, manualStatusIds } from './config';
 import { query, transaction, type Tx } from './db';
 import { cardField, cardName, cardPhone, cardPipelineId, fetchCandidateCards, fetchCard, interviewIso, KeycrmError, writeInterviewTime } from './keycrm';
 import { TZ } from './time';
-import type { AddParticipantResult, Candidate, Participant, Pipeline, RemoveParticipantResult, Responsible, Session, SessionResponsible, SessionStatus } from './types';
+import type { AddParticipantResult, Candidate, CandidatesResult, Participant, Pipeline, RemoveParticipantResult, Responsible, Session, SessionResponsible, SessionStatus } from './types';
 
 // ---------- Рядки таблиць ----------
 
@@ -254,12 +254,17 @@ export async function closeSession(sessionId: string): Promise<Session> {
 const keycrmFailure = (prefix: string, e: unknown) =>
   e instanceof KeycrmError ? new ApiFailure(502, 'KEYCRM_ERROR', `${prefix} ${e.message}`) : e;
 
-export async function listCandidates(sessionId: string): Promise<{ candidates: Candidate[]; truncated: boolean }> {
+/**
+ * Ліди воронки цієї співбесіди в статусах MANUAL_STATUSES. supported = false — воронки немає в AGENT_PIPELINES
+ * (lib/config.ts), ручний запис на таку співбесіду недоступний.
+ */
+export async function listCandidates(sessionId: string): Promise<CandidatesResult> {
   const [here] = await query<SessionRow>('SELECT * FROM interview_sessions WHERE session_id = $1', [sessionId]);
   if (!here) throw notFound();
+  if (!agentPipeline(here.pipeline_id)) return { candidates: [], truncated: false, supported: false };
   let fetched: Awaited<ReturnType<typeof fetchCandidateCards>>;
   try {
-    fetched = await fetchCandidateCards();
+    fetched = await fetchCandidateCards(here.pipeline_id!);
   } catch (e) {
     throw keycrmFailure('Не вдалося отримати лідів з KeyCRM.', e);
   }
@@ -272,7 +277,6 @@ export async function listCandidates(sessionId: string): Promise<{ candidates: C
   const regsByCard = new Map<string, ParticipantRow[]>();
   for (const p of active) regsByCard.set(p.keycrm_id, [...(regsByCard.get(p.keycrm_id) ?? []), p]);
   const pipelineName = (id: number | null) => (id === null ? '' : pipelines.find((p) => p.id === id)?.name ?? '');
-  const herePipeline = here.pipeline_id;
 
   const candidates: Candidate[] = fetched.cards
     .map((c) => {
@@ -305,10 +309,9 @@ export async function listCandidates(sessionId: string): Promise<{ candidates: C
     .sort(
       (a, b) =>
         Number(a.inThisSession) - Number(b.inThisSession) ||
-        Number(b.pipelineId === herePipeline) - Number(a.pipelineId === herePipeline) ||
         a.name.localeCompare(b.name, 'uk', { numeric: true }),
     );
-  return { candidates, truncated: fetched.truncated };
+  return { candidates, truncated: fetched.truncated, supported: true };
 }
 
 /**
@@ -331,7 +334,10 @@ export async function addParticipant(sessionId: string, cardId: string): Promise
     throw keycrmFailure('Не вдалося отримати картку з KeyCRM.', e);
   }
   if (!card) throw new ApiFailure(404, 'CARD_NOT_FOUND', 'Картку KeyCRM не знайдено');
-  if (!manualStatus(card.status_id)) throw new ApiFailure(409, 'WRONG_STATUS', `Лід уже не в жодному зі статусів ${MANUAL_STATUSES.map((s) => `«${s.name}»`).join(', ')}. Оновіть список.`);
+  const pipeline = agentPipeline(pre.pipeline_id);
+  if (!pipeline) throw new ApiFailure(409, 'PIPELINE_NOT_SUPPORTED', `Ручний запис доступний лише на співбесіди воронок ${AGENT_PIPELINES.map((p) => `«${p.name}»`).join(', ')}`);
+  if (cardPipelineId(card) !== pipeline.id) throw new ApiFailure(409, 'WRONG_PIPELINE', `Лід не з воронки «${pipeline.name}» — записати його можна лише на співбесіду своєї воронки. Оновіть список.`);
+  if (!manualStatusIds(pipeline).includes(Number(card.status_id))) throw new ApiFailure(409, 'WRONG_STATUS', `Лід уже не в жодному зі статусів ${MANUAL_STATUSES.map((s) => `«${s.name}»`).join(', ')}. Оновіть список.`);
 
   const booked = await transaction(async (tx) => {
     await tx.query('SELECT interview_lock_card($1)', [cardId]);

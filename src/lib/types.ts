@@ -101,6 +101,13 @@ export interface Candidate {
   currentSessions: { sessionId: string; name: string; startDate: string | null }[];
 }
 
+/** Відповідь GET /api/sessions/{id}/candidates. supported = false — ручний запис для воронки цієї співбесіди недоступний. */
+export interface CandidatesResult {
+  candidates: Candidate[];
+  truncated: boolean;
+  supported: boolean;
+}
+
 export interface AddParticipantResult {
   participant: Participant;
   session: Session;

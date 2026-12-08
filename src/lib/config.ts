@@ -44,6 +44,11 @@ export const MANUAL_STATUSES: readonly { key: ManualStatusKey; name: string; ids
   ids: AGENT_PIPELINES.map((p) => p[key]),
 }));
 export const manualStatus = (statusId: unknown) => MANUAL_STATUSES.find((s) => s.ids.includes(Number(statusId))) ?? null;
+/** Воронка з голосовим агентом за ID; null — воронки немає в AGENT_PIPELINES (ручний запис з неї недоступний). */
+export const agentPipeline = (pipelineId: unknown) =>
+  pipelineId === null || pipelineId === undefined ? null : AGENT_PIPELINES.find((p) => p.id === Number(pipelineId)) ?? null;
+/** ID статусів MANUAL_STATUSES в одній воронці. */
+export const manualStatusIds = (p: (typeof AGENT_PIPELINES)[number]) => MANUAL_STATUSES.map((s) => p[s.key]);
 /**
  * Спільний вимикач усього, що платформа робить без дій менеджера: обробка відповідей голосового агента
  * (записи, картки KeyCRM, сповіщення в Discord). Вмикає лише AUTOMATION_ENABLED=true разом із VOICE_AGENT_PAUSED=false.

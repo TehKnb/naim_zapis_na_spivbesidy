@@ -1,6 +1,6 @@
 'use client';
 
-import type { AddParticipantResult, ApiErrorBody, Candidate, Pipeline, RemoveParticipantResult, Responsible, Session, SessionDetails, SessionInput } from './types';
+import type { AddParticipantResult, ApiErrorBody, CandidatesResult, Pipeline, RemoveParticipantResult, Responsible, Session, SessionDetails, SessionInput } from './types';
 
 export class ClientApiError extends Error {
   constructor(
@@ -51,7 +51,7 @@ export const api = {
   create: (input: SessionInput) => request<{ session: Session }>('/api/sessions', { method: 'POST', body: JSON.stringify(input) }),
   update: (id: string, input: SessionInput) =>
     request<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
-  candidates: (id: string) => request<{ candidates: Candidate[]; truncated: boolean }>(`/api/sessions/${encodeURIComponent(id)}/candidates`),
+  candidates: (id: string) => request<CandidatesResult>(`/api/sessions/${encodeURIComponent(id)}/candidates`),
   addParticipant: (id: string, cardId: string) =>
     request<AddParticipantResult>(`/api/sessions/${encodeURIComponent(id)}/participants`, { method: 'POST', body: JSON.stringify({ cardId }) }),
   removeParticipant: (id: string, participantId: number) =>
