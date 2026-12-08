@@ -1,3 +1,5 @@
+import type { ManualStatusKey } from './config';
+
 export type SessionStatus = 'Open' | 'Full' | 'Closed';
 
 /** Співбесіда, як її повертає API (маршрути /api/sessions, дані — PostgreSQL). */
@@ -81,8 +83,10 @@ export interface Candidate {
   cardId: string;
   name: string;
   phone: string;
-  /** Статус картки KeyCRM. */
+  /** Статус картки KeyCRM (ID свій у кожній воронці). */
   statusId: number;
+  /** Той самий статус незалежно від воронки (MANUAL_STATUSES, lib/config.ts). */
+  statusKey: ManualStatusKey;
   statusName: string;
   pipelineId: number | null;
   pipelineName: string;

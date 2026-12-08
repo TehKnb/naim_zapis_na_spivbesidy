@@ -72,11 +72,11 @@ async function keycrm<T>(method: 'GET' | 'PUT', path: string, body?: unknown): P
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Ліди в одному статусі (до CANDIDATES_MAX_PAGES сторінок по 50). */
-export async function fetchStatusCards(statusId: number): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
+/** Ліди в кількох статусах одним запитом (KeyCRM приймає ID через кому), до CANDIDATES_MAX_PAGES сторінок по 50. */
+export async function fetchStatusCards(statusIds: readonly number[]): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
   const page = (n: number) =>
     keycrm<CardsPage>('GET', `/pipelines/cards?${new URLSearchParams({
-      'filter[status_id]': String(statusId),
+      'filter[status_id]': statusIds.join(','),
       include: 'contact.client,status,custom_fields',
       limit: '50',
       page: String(n),
@@ -92,17 +92,17 @@ export async function fetchStatusCards(statusId: number): Promise<{ cards: Keycr
     const p = await page(n);
     if (Array.isArray(p?.data)) all.push(...p.data);
   }
-  return { cards: all.filter((c) => c && c.id !== undefined && Number(c.status_id) === statusId), truncated: totalPages > CANDIDATES_MAX_PAGES };
+  return { cards: all.filter((c) => c && c.id !== undefined && statusIds.includes(Number(c.status_id))), truncated: totalPages > CANDIDATES_MAX_PAGES };
 }
 
-/** Ліди в статусах, з яких можна вручну записати на співбесіду (MANUAL_STATUSES). Статуси читаються послідовно. */
+/** Ліди в статусах, з яких можна вручну записати на співбесіду (MANUAL_STATUSES, усі воронки AGENT_PIPELINES). Статуси читаються послідовно. */
 export async function fetchCandidateCards(): Promise<{ cards: KeycrmCard[]; truncated: boolean }> {
   const seen = new Set<string>();
   const cards: KeycrmCard[] = [];
   let truncated = false;
   for (const [i, status] of MANUAL_STATUSES.entries()) {
     if (i) await sleep(1000);
-    const r = await fetchStatusCards(status.id);
+    const r = await fetchStatusCards(status.ids);
     truncated ||= r.truncated;
     for (const c of r.cards) if (!seen.has(String(c.id))) { seen.add(String(c.id)); cards.push(c); }
   }

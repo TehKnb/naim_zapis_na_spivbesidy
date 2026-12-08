@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { useAddParticipant, useCandidates } from '@/hooks/use-sessions';
 import { ClientApiError } from '@/lib/api-client';
 import { formatDate, formatTime, formatWeekdayShort } from '@/lib/time';
-import { CANDIDATE_STATUS_ID, MANUAL_STATUSES } from '@/lib/config';
+import { MANUAL_STATUSES, type ManualStatusKey } from '@/lib/config';
 import type { Candidate, Session } from '@/lib/types';
 import { PipelineDot } from './pipeline-filter';
 import { Button, cx, Modal, Skeleton } from './ui';
@@ -15,7 +15,7 @@ const when = (iso: string) => `${formatWeekdayShort(iso)}, ${formatDate(iso)}, $
 const currentInterview = (c: Candidate) => (c.interviewAt ? when(c.interviewAt) : c.interviewRaw || null);
 
 const STATUSES = MANUAL_STATUSES.map((s) => s.name).map((n) => `«${n}»`).join(', ');
-type StatusFilter = 'all' | number;
+type StatusFilter = 'all' | ManualStatusKey;
 
 /**
  * Кнопка «Додати кандидата» + випадаючий список лідів KeyCRM у статусах MANUAL_STATUSES (lib/config.ts).
@@ -43,7 +43,7 @@ export function AddCandidate({ session }: { session: Session }) {
 
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const all = (query.data?.candidates ?? []).filter((c) => status === 'all' || c.statusId === status);
+    const all = (query.data?.candidates ?? []).filter((c) => status === 'all' || c.statusKey === status);
     if (!needle) return all;
     const digits = needle.replace(/\D/g, '');
     return all.filter((c) => c.name.toLowerCase().includes(needle) || c.pipelineName.toLowerCase().includes(needle) || (digits.length >= 3 && c.phone.replace(/\D/g, '').includes(digits)));
@@ -80,8 +80,8 @@ export function AddCandidate({ session }: { session: Session }) {
         <div className="absolute right-0 top-full z-30 mt-2 w-[min(440px,calc(100vw-3rem))] overflow-hidden rounded-xl border border-line bg-surface text-left shadow-pop">
           <div className="border-b border-line p-3">
             <div className="mb-2 flex flex-wrap gap-1" role="group" aria-label="Статус ліда в KeyCRM">
-              {([['all', 'Усі'] as const, ...MANUAL_STATUSES.map((st) => [st.id, st.name] as const)]).map(([value, label]) => {
-                const n = value === 'all' ? query.data?.candidates.length : query.data?.candidates.filter((c) => c.statusId === value).length;
+              {([['all', 'Усі'] as const, ...MANUAL_STATUSES.map((st) => [st.key, st.name] as const)]).map(([value, label]) => {
+                const n = value === 'all' ? query.data?.candidates.length : query.data?.candidates.filter((c) => c.statusKey === value).length;
                 return (
                   <button key={value} type="button" aria-pressed={status === value} onClick={() => setStatus(value)}
                     className={cx('rounded-md px-2 py-1 text-xs font-semibold transition-colors', status === value ? 'bg-primary-50 text-primary' : 'text-ink-muted hover:bg-neutral-50')}>
@@ -237,7 +237,7 @@ function ConfirmAdd({ session, candidate, onClose }: { session: Session; candida
 
 function StatusTag({ candidate }: { candidate: Candidate }) {
   return (
-    <span className={cx('inline-flex rounded px-1.5 py-px text-[11px] font-semibold', candidate.statusId === CANDIDATE_STATUS_ID ? 'bg-neutral-100 text-ink-muted' : 'bg-primary-50 text-primary')}>
+    <span className={cx('inline-flex rounded px-1.5 py-px text-[11px] font-semibold', candidate.statusKey === 'invited' ? 'bg-neutral-100 text-ink-muted' : 'bg-primary-50 text-primary')}>
       {candidate.statusName}
     </span>
   );
